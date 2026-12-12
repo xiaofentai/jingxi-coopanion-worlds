@@ -152,6 +152,8 @@ export interface AreYouThereText {
     petSayTitle: string;
     petSayDescription: string;
     fieldPetSayCooldown: string;
+    fieldPetSayText: string;
+    petSayTextHint: (defaultText: string) => string;
     saved: string;
     saveFailed: (reason: string) => string;
   };
@@ -407,6 +409,9 @@ const zh: AreYouThereText = {
     petSayTitle: '人不在时的气泡提醒',
     petSayDescription: '桌宠在 ta 离开期间用 pet_say 说话时，给一条提醒。冷却防止她被提醒后又说一句、反复中招。',
     fieldPetSayCooldown: '两次提醒至少间隔',
+    fieldPetSayText: '提醒正文',
+    petSayTextHint: (defaultText) =>
+      `留空用默认。可用 {reason} 占位，会换成「屏幕锁着 / 雷达没测到人 / 键盘鼠标久无输入」。默认：${defaultText}`,
     saved: '已保存',
     saveFailed: (reason) => `保存失败：${reason}`,
   },
@@ -655,6 +660,9 @@ const en: AreYouThereText = {
     petSayTitle: 'Bubble reminders while away',
     petSayDescription: 'Remind the pet when she uses pet_say during an away stretch. The cooldown stops a reply to the reminder from triggering another one.',
     fieldPetSayCooldown: 'Minimum gap between reminders',
+    fieldPetSayText: 'Reminder text',
+    petSayTextHint: (defaultText) =>
+      `Leave empty for the default. {reason} is replaced with "the screen is locked / the radar has not seen anyone / the keyboard and mouse have been idle". Default: ${defaultText}`,
     saved: 'Saved',
     saveFailed: (reason) => `Could not save: ${reason}`,
   },

@@ -16,7 +16,8 @@ import {
   DEFAULT_IDLE_MINUTES, DEFAULT_PET_SAY_COOLDOWN_SECONDS, DEFAULT_POLL_SECONDS,
   DEFAULT_RADAR_ABSENT_SECONDS, DEFAULT_RADAR_BACK_SECONDS, DEFAULT_RADAR_MAX_CM,
   DEFAULT_RADAR_MAX_DISTANCE, DEFAULT_RADAR_QUIET_SECONDS, MAX_IDLE_MINUTES, MAX_POLL_SECONDS,
-  MAX_PET_SAY_COOLDOWN_SECONDS, MAX_RADAR_ABSENT_SECONDS, MAX_RADAR_BACK_SECONDS,
+  MAX_PET_SAY_COOLDOWN_SECONDS, MAX_PET_SAY_REMINDER_CHARS,
+  MAX_RADAR_ABSENT_SECONDS, MAX_RADAR_BACK_SECONDS,
   MAX_RADAR_MAX_CM, MAX_RADAR_MAX_DISTANCE, MAX_RADAR_QUIET_SECONDS,
   MIN_POLL_SECONDS, MIN_RADAR_MAX_CM, radarPortName,
 } from './config.ts';
@@ -58,6 +59,8 @@ export interface WorldSettings {
   radarQuietSeconds: number;
   /** 人不在时 pet_say 提醒的冷却，秒；0 表示每次都说。 */
   petSayCooldownSeconds: number;
+  /** 自定义提醒正文；空串表示用内置默认（随语言变）。`{reason}` 会换成离开原因。 */
+  petSayReminderText: string;
 }
 
 const clampInt = (value: unknown, fallback: number, min: number, max: number): number => {
@@ -91,6 +94,12 @@ export function clampSettings(value: Partial<WorldSettings> | null | undefined, 
     petSayCooldownSeconds: clampInt(
       pick('petSayCooldownSeconds'), fallback.petSayCooldownSeconds, 0, MAX_PET_SAY_COOLDOWN_SECONDS,
     ),
+    // 空串是合法值：表示「用默认」；只有整个键缺失才沿用旧值（面板的局部保存不会把它清掉）
+    petSayReminderText: raw.petSayReminderText === undefined
+      ? fallback.petSayReminderText
+      : typeof raw.petSayReminderText === 'string'
+        ? raw.petSayReminderText.replace(/\r\n/g, '\n').slice(0, MAX_PET_SAY_REMINDER_CHARS)
+        : fallback.petSayReminderText,
   };
 }
 
@@ -112,6 +121,8 @@ export function seedSettings(cfg: AreYouThereConfigSection): WorldSettings {
     radarPassByNotify: bool(cfg.radarPassByNotify, true),
     radarQuietSeconds: num(cfg.radarQuietSeconds, DEFAULT_RADAR_QUIET_SECONDS),
     petSayCooldownSeconds: DEFAULT_PET_SAY_COOLDOWN_SECONDS,
+    // 空串＝用内置默认，随界面语言变；老配置没有这个键也落到这里
+    petSayReminderText: '',
   };
   return clampSettings(base, base);
 }

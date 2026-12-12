@@ -593,7 +593,8 @@ describe('world', () => {
 
     const view = (await decl.invoke('settings', 'status')) as PanelView;
     expect(view.sections.map((section) => section.id)).toEqual(['lock', 'judge', 'radar', 'petsay']);
-    expect(view.sections[3]!.fields.map((field) => field.key)).toEqual(['petSayCooldownSeconds']);
+    expect(view.sections[3]!.fields.map((field) => field.key))
+      .toEqual(['petSayCooldownSeconds', 'petSayReminderText']);
     expect(view.sections[0]!.fields.map((field) => field.key)).toEqual(['pollSeconds']);
     expect(view.sections[1]!.fields.map((field) => field.key)[0]).toBe('idleMinutes');
     expect(view.labels.status).toBe('状态');
@@ -820,6 +821,25 @@ describe('pet_say reminder', () => {
     expect(text).toContain('系统提醒');
     expect(text).toContain('屏幕锁着');
     expect(text).toContain('不用回这条');
+    await world.stop();
+  });
+
+  it('用面板里改过的正文，{reason} 换成离开原因', async () => {
+    const { world, pushed, host, dataDir, tick } = setup({ locked: [true, true] });
+    const log = makeLog(dataDir);
+    await world.start(host as never);
+    await settle();
+    await tick();
+    await panelDecl(world).invoke('settings', 'save', [
+      { petSayReminderText: '自定义提醒：{reason}。别说话，等 ta 回来。' },
+    ]);
+    pushed.length = 0;
+
+    appendFileSync(log, `${petSayLine('随便说了一句')}\n`);
+    turnEnded(world);
+
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0]!.render()).toBe('自定义提醒：屏幕锁着。别说话，等 ta 回来。');
     await world.stop();
   });
 

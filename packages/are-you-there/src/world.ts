@@ -432,11 +432,19 @@ export class AreYouThereWorld implements World {
         id: 'petsay',
         title: t.panel.petSayTitle,
         description: t.panel.petSayDescription,
-        fields: [{
-          key: 'petSayCooldownSeconds', label: t.panel.fieldPetSayCooldown, kind: 'int',
-          value: s.petSayCooldownSeconds, min: 0, max: MAX_PET_SAY_COOLDOWN_SECONDS,
-          suffix: c.petSayCooldownSeconds.suffix, hint: c.petSayCooldownSeconds.description,
-        }],
+        fields: [
+          {
+            key: 'petSayCooldownSeconds', label: t.panel.fieldPetSayCooldown, kind: 'int',
+            value: s.petSayCooldownSeconds, min: 0, max: MAX_PET_SAY_COOLDOWN_SECONDS,
+            suffix: c.petSayCooldownSeconds.suffix, hint: c.petSayCooldownSeconds.description,
+          },
+          {
+            key: 'petSayReminderText', label: t.panel.fieldPetSayText, kind: 'text',
+            value: s.petSayReminderText,
+            // 把默认正文里的占位符原样展示，用户照着改就行
+            hint: t.panel.petSayTextHint(t.event.petSayReminder('{reason}')),
+          },
+        ],
       },
     ];
   }
@@ -875,12 +883,22 @@ export class AreYouThereWorld implements World {
     ) * 1000;
     if (this.lastPetSayReminderAt !== null && now - this.lastPetSayReminderAt < cooldownMs) return;
 
-    const text = this.t.event.petSayReminder(this.awayReasonLabel());
+    const text = this.reminderText(this.awayReasonLabel());
     host.pushDeferred(
       { type: `${ARE_YOU_THERE_ID}.pet-say`, origin: 'internal', render: () => text },
       { trigger: 'flush' },
     );
     this.lastPetSayReminderAt = now;
+  }
+
+  /**
+   * 提醒正文：设置里填了就按用户模板来（`{reason}` 换成离开原因），留空用内置默认。
+   * 内置默认随界面语言变，所以空串不能提前压成某一种语言。
+   */
+  private reminderText(reason: string): string {
+    const custom = this.settings.petSayReminderText.trim();
+    if (custom === '') return this.t.event.petSayReminder(reason);
+    return custom.replace(/\{reason\}/g, reason);
   }
 
   /** 提醒里那一小段原因：锁屏 / 雷达没测到人 / 键盘鼠标久无输入。 */

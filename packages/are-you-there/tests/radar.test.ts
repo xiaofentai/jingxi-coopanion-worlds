@@ -268,6 +268,14 @@ describe('the settings file', () => {
     expect(clamped.radarPassByNotify).toBe(fallback.radarPassByNotify);
   });
 
+  it('keeps an empty reminder text as "use the default", and only missing keys fall back', () => {
+    const fallback = { ...seedSettings(cfg), petSayReminderText: '旧正文' };
+    expect(clampSettings({ petSayReminderText: '' }, fallback).petSayReminderText).toBe('');
+    expect(clampSettings({}, fallback).petSayReminderText).toBe('旧正文');
+    expect(clampSettings({ petSayReminderText: 'x'.repeat(3000) }, fallback).petSayReminderText)
+      .toHaveLength(2000);
+  });
+
   it('floors the total absence window at the module delay', () => {
     const settings = seedSettings(cfg);
     expect(settingsAbsentMs(settings, 30_000)).toBe(35_000);

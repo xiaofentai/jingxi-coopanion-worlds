@@ -96,6 +96,9 @@ export const MAX_RADAR_QUIET_SECONDS = 3600;
 export const DEFAULT_PET_SAY_COOLDOWN_SECONDS = 60;
 export const MAX_PET_SAY_COOLDOWN_SECONDS = 3600;
 
+/** 自定义提醒正文的最大长度，字符。 */
+export const MAX_PET_SAY_REMINDER_CHARS = 2000;
+
 export const ARE_YOU_THERE_DEFAULTS: AreYouThereConfigSection = {
   enabled: false,
   pollSeconds: DEFAULT_POLL_SECONDS,
