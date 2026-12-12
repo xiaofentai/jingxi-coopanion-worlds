@@ -13,11 +13,12 @@ import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, u
 import { join } from 'node:path';
 import { ARE_YOU_THERE_ID, type AreYouThereConfigSection } from './config.ts';
 import {
-  DEFAULT_IDLE_MINUTES, DEFAULT_POLL_SECONDS,
+  DEFAULT_IDLE_MINUTES, DEFAULT_PET_SAY_COOLDOWN_SECONDS, DEFAULT_POLL_SECONDS,
   DEFAULT_RADAR_ABSENT_SECONDS, DEFAULT_RADAR_BACK_SECONDS, DEFAULT_RADAR_MAX_CM,
   DEFAULT_RADAR_MAX_DISTANCE, DEFAULT_RADAR_QUIET_SECONDS, MAX_IDLE_MINUTES, MAX_POLL_SECONDS,
-  MAX_RADAR_ABSENT_SECONDS, MAX_RADAR_BACK_SECONDS, MAX_RADAR_MAX_CM, MAX_RADAR_MAX_DISTANCE,
-  MAX_RADAR_QUIET_SECONDS, MIN_POLL_SECONDS, MIN_RADAR_MAX_CM, radarPortName,
+  MAX_PET_SAY_COOLDOWN_SECONDS, MAX_RADAR_ABSENT_SECONDS, MAX_RADAR_BACK_SECONDS,
+  MAX_RADAR_MAX_CM, MAX_RADAR_MAX_DISTANCE, MAX_RADAR_QUIET_SECONDS,
+  MIN_POLL_SECONDS, MIN_RADAR_MAX_CM, radarPortName,
 } from './config.ts';
 import { RADAR_PRESENT_MS, type RadarThresholds } from './radar.ts';
 
@@ -55,6 +56,8 @@ export interface WorldSettings {
   radarPassByNotify: boolean;
   /** 雷达报没人时要求的键鼠安静时长，秒；0 表示不设这个门槛。 */
   radarQuietSeconds: number;
+  /** 人不在时 pet_say 提醒的冷却，秒；0 表示每次都说。 */
+  petSayCooldownSeconds: number;
 }
 
 const clampInt = (value: unknown, fallback: number, min: number, max: number): number => {
@@ -85,6 +88,9 @@ export function clampSettings(value: Partial<WorldSettings> | null | undefined, 
     radarBackSeconds: clampInt(pick('radarBackSeconds'), fallback.radarBackSeconds, 0, MAX_RADAR_BACK_SECONDS),
     radarPassByNotify: typeof pick('radarPassByNotify') === 'boolean' ? raw.radarPassByNotify! : fallback.radarPassByNotify,
     radarQuietSeconds: clampInt(pick('radarQuietSeconds'), fallback.radarQuietSeconds, 0, MAX_RADAR_QUIET_SECONDS),
+    petSayCooldownSeconds: clampInt(
+      pick('petSayCooldownSeconds'), fallback.petSayCooldownSeconds, 0, MAX_PET_SAY_COOLDOWN_SECONDS,
+    ),
   };
 }
 
@@ -105,6 +111,7 @@ export function seedSettings(cfg: AreYouThereConfigSection): WorldSettings {
     radarBackSeconds: num(cfg.radarBackSeconds, DEFAULT_RADAR_BACK_SECONDS),
     radarPassByNotify: bool(cfg.radarPassByNotify, true),
     radarQuietSeconds: num(cfg.radarQuietSeconds, DEFAULT_RADAR_QUIET_SECONDS),
+    petSayCooldownSeconds: DEFAULT_PET_SAY_COOLDOWN_SECONDS,
   };
   return clampSettings(base, base);
 }

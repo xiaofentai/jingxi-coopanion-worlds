@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -44,6 +44,7 @@ interface Setup {
   };
   radarQuietSeconds?: number;
   radarBackSeconds?: number;
+  notifyPetSay?: boolean;
   now?: () => number;
 }
 
@@ -169,6 +170,7 @@ function setup(opts: Setup = {}) {
       radarEnabled: radar !== null,
       ...(opts.radarQuietSeconds === undefined ? {} : { radarQuietSeconds: opts.radarQuietSeconds }),
       ...(opts.radarBackSeconds === undefined ? {} : { radarBackSeconds: opts.radarBackSeconds }),
+      ...(opts.notifyPetSay === undefined ? {} : { notifyPetSay: opts.notifyPetSay }),
     },
     timezone: 'Asia/Shanghai',
     botDir: dataDir,
@@ -581,7 +583,7 @@ describe('world', () => {
     await world.stop();
   });
 
-  it('answers the settings panel with three cards in switch order', async () => {
+  it('answers the settings panel with four cards in switch order', async () => {
     const { world, host } = setup({ radar: { presentMs: 60_000 } });
     await world.start(host as never);
     await settle();
@@ -590,7 +592,8 @@ describe('world', () => {
     expect(decl.panels[0]!.title).toBe('细节设置');
 
     const view = (await decl.invoke('settings', 'status')) as PanelView;
-    expect(view.sections.map((section) => section.id)).toEqual(['lock', 'judge', 'radar']);
+    expect(view.sections.map((section) => section.id)).toEqual(['lock', 'judge', 'radar', 'petsay']);
+    expect(view.sections[3]!.fields.map((field) => field.key)).toEqual(['petSayCooldownSeconds']);
     expect(view.sections[0]!.fields.map((field) => field.key)).toEqual(['pollSeconds']);
     expect(view.sections[1]!.fields.map((field) => field.key)[0]).toBe('idleMinutes');
     expect(view.labels.status).toBe('状态');
@@ -768,7 +771,7 @@ describe('world', () => {
     await world.stop();
   });
 
-  it('stores what the panel saves in its own file, not in the config', async () => {
+  it('stores what the panel saves in its own config section, not in the record', async () => {
     const { world, host, dataDir } = setup({ radar: { presentMs: 60_000 } });
     await world.start(host as never);
     await settle();
@@ -778,9 +781,85 @@ describe('world', () => {
 
     const saved = (await panelDecl(world).invoke('settings', 'save', [{ radarMaxCm: 90, radarBackSeconds: 4 }])) as PanelView;
     expect(saved.sections[2]!.fields.find((field) => field.key === 'radarMaxCm')!.value).toBe(90);
-    const file = JSON.parse(readFileSync(join(dataDir, 'are-you-there-settings.json'), 'utf8'));
-    expect(file).toMatchObject({ radarMaxCm: 90, radarBackSeconds: 4 });
+    // 0.7.11 起设置段落在 config.json，不再是 data 目录里那个独立文件
+    const config = JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8'));
+    expect(config.worlds['are-you-there'].settings).toMatchObject({ radarMaxCm: 90, radarBackSeconds: 4 });
     expect(readFileSync(join(dataDir, 'are-you-there.json'), 'utf8').includes('radarMaxCm')).toBe(false);
+    await world.stop();
+  });
+});
+
+describe('pet_say reminder', () => {
+  const makeLog = (dataDir: string): string => {
+    const dir = join(dataDir, 'data');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'session-main.jsonl');
+    writeFileSync(file, '');
+    return file;
+  };
+  const petSayLine = (script: string): string => JSON.stringify({
+    item: { type: 'function_call', name: 'pet_say', arguments: JSON.stringify({ script }) },
+    context: { ts: new Date().toISOString() },
+  });
+  const turnEnded = (world: AreYouThereWorld): void =>
+    (world as unknown as { onTurnEnded: () => void }).onTurnEnded();
+
+  it('人不在时提醒刚说过的气泡，并带上离开原因', async () => {
+    const { world, pushed, host, dataDir, tick } = setup({ locked: [true, true] });
+    const log = makeLog(dataDir);
+    await world.start(host as never);
+    await settle();
+    await tick();
+    pushed.length = 0;
+
+    appendFileSync(log, `${petSayLine('我自言自语一句')}\n`);
+    turnEnded(world);
+
+    expect(pushed.map((event) => event.type)).toEqual(['are-you-there.pet-say']);
+    const text = pushed[0]!.render() ?? '';
+    expect(text).toContain('系统提醒');
+    expect(text).toContain('屏幕锁着');
+    expect(text).toContain('不用回这条');
+    await world.stop();
+  });
+
+  it('人在桌前，或者开关关着，都不提醒', async () => {
+    const present = setup({ locked: [false] });
+    const presentLog = makeLog(present.dataDir);
+    await present.world.start(present.host as never);
+    await settle();
+    appendFileSync(presentLog, `${petSayLine('人在时也说话')}\n`);
+    turnEnded(present.world);
+    expect(present.pushed.map((event) => event.type)).toEqual([]);
+    await present.world.stop();
+
+    const off = setup({ locked: [true, true], notifyPetSay: false });
+    const offLog = makeLog(off.dataDir);
+    await off.world.start(off.host as never);
+    await settle();
+    await off.tick();
+    off.pushed.length = 0;
+    appendFileSync(offLog, `${petSayLine('开关关着')}\n`);
+    turnEnded(off.world);
+    expect(off.pushed.map((event) => event.type)).toEqual([]);
+    await off.world.stop();
+  });
+
+  it('一轮说完多句只提醒一次，冷却内再说也不重复', async () => {
+    const { world, pushed, host, dataDir, tick } = setup({ locked: [true, true] });
+    const log = makeLog(dataDir);
+    await world.start(host as never);
+    await settle();
+    await tick();
+    pushed.length = 0;
+
+    appendFileSync(log, `${petSayLine('第一句')}\n${petSayLine('第二句')}\n`);
+    turnEnded(world);
+    expect(pushed).toHaveLength(1);
+
+    appendFileSync(log, `${petSayLine('冷却内的第三句')}\n`);
+    turnEnded(world);
+    expect(pushed).toHaveLength(1);
     await world.stop();
   });
 });

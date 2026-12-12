@@ -14,8 +14,9 @@ import { isLanguage } from 'cortico/core/language.ts';
 import type { ToolDef, ToolOutcome, World, WorldHost, WorldLamp, WorldWebUiDecl } from 'cortico/core/types.ts';
 import {
   ARE_YOU_THERE_ID, areYouThereConfigGroup,
-  MAX_RADAR_ABSENT_SECONDS, MAX_RADAR_BACK_SECONDS, MAX_RADAR_MAX_CM, MAX_RADAR_MAX_DISTANCE,
-  MAX_RADAR_QUIET_SECONDS, MIN_POLL_SECONDS, MIN_RADAR_MAX_CM, MAX_POLL_SECONDS, MAX_IDLE_MINUTES,
+  MAX_PET_SAY_COOLDOWN_SECONDS, MAX_RADAR_ABSENT_SECONDS, MAX_RADAR_BACK_SECONDS,
+  MAX_RADAR_MAX_CM, MAX_RADAR_MAX_DISTANCE, MAX_RADAR_QUIET_SECONDS,
+  MIN_POLL_SECONDS, MIN_RADAR_MAX_CM, MAX_POLL_SECONDS, MAX_IDLE_MINUTES,
   RECOMMENDED_RADAR_MAX_CM, RECOMMENDED_RADAR_MAX_DISTANCE,
   type AreYouThereConfigSection,
 } from './config.ts';
@@ -29,6 +30,7 @@ import {
   applyReading, decidePresence, emptyPresence,
   type AwayReason, type PresenceChange, type PresenceReading, type PresenceState,
 } from './presence.ts';
+import { findPetSayCalls } from './petsay.ts';
 import {
   confirmedReading, emptyDebounce, feedReading, probeLocked, runTasklist,
   type Debounce, type TasklistRunner,
@@ -152,6 +154,10 @@ export class AreYouThereWorld implements World {
   private radarUntrustedAt: number | null = null;
   /** 离开之后正在观察的那次「有人」，还没决定是回来还是路过。 */
   private backCandidate: BackCandidate | null = null;
+  /** 会话日志的游标：只在文件变大时往前走，避免每次轮末重读几兆日志。 */
+  private petSayLogSize = -1;
+  private petSayLine = 0;
+  private lastPetSayReminderAt: number | null = null;
   /** 判定细节与雷达调参：存在 World 自己的文件里，由「设置」页签读写。 */
   private settings: WorldSettings;
   private readonly injectedIdle: IdleSource | null;
@@ -422,6 +428,16 @@ export class AreYouThereWorld implements World {
         note: this.radarLatencyNote(language),
         status: this.radarStatus(language),
       },
+      {
+        id: 'petsay',
+        title: t.panel.petSayTitle,
+        description: t.panel.petSayDescription,
+        fields: [{
+          key: 'petSayCooldownSeconds', label: t.panel.fieldPetSayCooldown, kind: 'int',
+          value: s.petSayCooldownSeconds, min: 0, max: MAX_PET_SAY_COOLDOWN_SECONDS,
+          suffix: c.petSayCooldownSeconds.suffix, hint: c.petSayCooldownSeconds.description,
+        }],
+      },
     ];
   }
 
@@ -477,10 +493,20 @@ export class AreYouThereWorld implements World {
     throw new Error(`no such method: ${panel}.${method}`);
   }
 
+  /**
+   * 轮末钩子：桌宠刚说完话就查一遍，比 15 秒轮询及时。
+   * 去重与冷却都在 `checkPetSay()` 里，钩子漏调还有 `tick()` 兜底。
+   */
+  onTurnEnded(): void {
+    this.checkPetSay();
+  }
+
   async start(host: WorldHost): Promise<void> {
     this.host = host;
     this.state = readState(this.stateFile);
     this.debounce = emptyDebounce();
+    // 先把游标放到日志末尾：重启后残留的旧 pet_say 不算新话
+    this.checkPetSay(true);
     this.armTimer();
     this.ensureIdle();
     this.ensureRadar();
@@ -591,6 +617,8 @@ export class AreYouThereWorld implements World {
   }
 
   private async tick(): Promise<void> {
+    // 轮询兜底：日志有新增才干活，正常情况下轮末钩子已经先处理过了
+    this.checkPetSay();
     if (this.host === null || this.probing) return;
     this.probing = true;
     try {
@@ -805,6 +833,69 @@ export class AreYouThereWorld implements World {
       { type: `${ARE_YOU_THERE_ID}.changed`, origin: 'internal', render: () => text },
       { trigger: 'flush' },
     );
+  }
+
+  /**
+   * 人不在桌前、桌宠却还在用 pet_say 说气泡时推一条提醒。
+   *
+   * `prime` 只在启动时用：把游标放到日志末尾，不拿上次的旧话来提醒。
+   * 开关缺省（老配置没有这个键）按打开算，升级后不用手改 `config.json`。
+   */
+  private checkPetSay(prime = false): void {
+    const file = join(this.opts.botDir, 'data', 'session-main.jsonl');
+    let size: number;
+    try {
+      size = statSync(file).size;
+    } catch {
+      return;
+    }
+    if (size === this.petSayLogSize) return;
+    let lines: string[];
+    try {
+      lines = readFileSync(file, 'utf8').split('\n');
+    } catch {
+      return;
+    }
+    // 文件变短说明宿主重写过日志（换 run / 截断）：从头扫，但这次不补发旧话
+    const rewritten = size < this.petSayLogSize;
+    if (rewritten) {
+      this.petSayLine = 0;
+      this.lastPetSayReminderAt = null;
+    }
+    this.petSayLogSize = size;
+    const { nextLine, hits } = findPetSayCalls(lines, this.petSayLine, this.now());
+    this.petSayLine = nextLine;
+    if (prime || rewritten || hits.length === 0) return;
+
+    const host = this.host;
+    if (host === null || this.cfg.notifyPetSay === false || this.state.away !== true) return;
+    const now = this.now();
+    const cooldownMs = Math.min(
+      MAX_PET_SAY_COOLDOWN_SECONDS, Math.max(0, this.settings.petSayCooldownSeconds),
+    ) * 1000;
+    if (this.lastPetSayReminderAt !== null && now - this.lastPetSayReminderAt < cooldownMs) return;
+
+    const text = this.t.event.petSayReminder(this.awayReasonLabel());
+    host.pushDeferred(
+      { type: `${ARE_YOU_THERE_ID}.pet-say`, origin: 'internal', render: () => text },
+      { trigger: 'flush' },
+    );
+    this.lastPetSayReminderAt = now;
+  }
+
+  /** 提醒里那一小段原因：锁屏 / 雷达没测到人 / 键盘鼠标久无输入。 */
+  private awayReasonLabel(): string {
+    const reason = this.state.reason;
+    if (this.textLanguage !== 'zh') {
+      if (reason === 'lock') return 'the screen is locked';
+      if (reason === 'radar') return 'the radar has not seen anyone';
+      if (reason === 'idle') return 'the keyboard and mouse have been idle';
+      return '';
+    }
+    if (reason === 'lock') return '屏幕锁着';
+    if (reason === 'radar') return '雷达没测到人';
+    if (reason === 'idle') return '键盘鼠标久无输入';
+    return '';
   }
 
   /** 「不在」那条事件里补一句：屏幕也看过，没在变。 */

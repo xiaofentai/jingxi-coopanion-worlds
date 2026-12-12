@@ -23,6 +23,8 @@ export interface AreYouThereText {
     checkScreen: { title: string; description: string };
     notifyAway: { title: string; description: string };
     notifyBack: { title: string; description: string };
+    notifyPetSay: { title: string; description: string };
+    petSayCooldownSeconds: { title: string; description: string; suffix: string };
     radarEnabled: { title: string; description: string };
     radarPort: { title: string; description: string };
     radarMaxDistance: { title: string; description: string; suffix: string };
@@ -147,6 +149,9 @@ export interface AreYouThereText {
     fieldBackSeconds: string;
     fieldPassByNotify: string;
     fieldQuietSeconds: string;
+    petSayTitle: string;
+    petSayDescription: string;
+    fieldPetSayCooldown: string;
     saved: string;
     saveFailed: (reason: string) => string;
   };
@@ -158,6 +163,10 @@ export interface AreYouThereText {
     back: (clock: string, span: string) => string;
     backRadar: (clock: string, span: string) => string;
     passBy: (span: string, cm: string) => string;
+    /** `describe.events` 里新事件类型的说明。 */
+    petSay: string;
+    /** `reason` 是「锁屏 / 雷达没测到人 / 键盘鼠标久无输入」这类短语。 */
+    petSayReminder: (reason: string) => string;
   };
   envPrompt: {
     title: string;
@@ -212,6 +221,17 @@ const zh: AreYouThereText = {
     notifyBack: {
       title: '回来时推事件',
       description: '确认回到桌前之后推一条事件，附上这次离开了多久。',
+    },
+    notifyPetSay: {
+      title: '人不在时提醒气泡',
+      description:
+        '确认 ta 不在桌前之后，桌宠只要再调用 pet_say 说气泡，就推一条提醒告诉她「没人会看到，不用回这条」。'
+        + '读的是会话日志里的工具调用，不是 ta 发的消息。',
+    },
+    petSayCooldownSeconds: {
+      title: '气泡提醒的冷却',
+      description: '同一段离开里两次提醒至少隔这么久，免得她收到提醒后又说一句、反复被提醒。0 表示每次 pet_say 都提醒。',
+      suffix: '秒',
     },
     radarEnabled: {
       title: '雷达判定',
@@ -328,6 +348,10 @@ const zh: AreYouThereText = {
     back: (clock, span) => `ta 回来了：屏幕在 ${clock} 解锁，这次离开了 ${span}。`,
     backRadar: (clock, span) => `ta 回到了桌前：雷达在 ${clock} 又测到了人，这次离开了 ${span}。`,
     passBy: (span, cm) => `有人经过桌前（停留 ${span}${cm}）：不是 ta 回来，状态没变。`,
+    petSay: '桌宠在人不在桌前时说了话，提醒她不用等回复。',
+    petSayReminder: (reason) =>
+      `【系统提醒】ta 不在桌前${reason ? `（${reason}）` : ''}。刚才那句是你自己用气泡说的，不是 ta 刚说的话。`
+      + '不用回这条，也不用接着往下说；ta 回来之前先别再开口。',
   },
   lamp: {
     radar: '雷达',
@@ -380,6 +404,9 @@ const zh: AreYouThereText = {
     fieldBackSeconds: '多久有人才算回来',
     fieldPassByNotify: '有人经过时推事件',
     fieldQuietSeconds: '键鼠还热着就不信雷达',
+    petSayTitle: '人不在时的气泡提醒',
+    petSayDescription: '桌宠在 ta 离开期间用 pet_say 说话时，给一条提醒。冷却防止她被提醒后又说一句、反复中招。',
+    fieldPetSayCooldown: '两次提醒至少间隔',
     saved: '已保存',
     saveFailed: (reason) => `保存失败：${reason}`,
   },
@@ -439,6 +466,17 @@ const en: AreYouThereText = {
     notifyBack: {
       title: 'Raise an event when they come back',
       description: 'After a confirmed return, push an event with how long the person was away.',
+    },
+    notifyPetSay: {
+      title: 'Remind about bubbles while they are away',
+      description:
+        'Once they are confirmed away, every pet_say bubble raises a reminder that nobody is there to reply. '
+        + 'This reads the tool call in the session log, not a message from them.',
+    },
+    petSayCooldownSeconds: {
+      title: 'Bubble reminder cooldown',
+      description: 'Seconds between two reminders within the same away stretch, so a reply to the reminder does not trigger another one. 0 means every pet_say.',
+      suffix: 's',
     },
     radarEnabled: {
       title: 'Radar verdict',
@@ -558,6 +596,10 @@ const en: AreYouThereText = {
     back: (clock, span) => `They are back: the screen unlocked at ${clock}, after ${span} away.`,
     backRadar: (clock, span) => `They are back at the desk: the radar saw someone at ${clock}, after ${span} away.`,
     passBy: (span, cm) => `Someone passed by the desk (${span}${cm}): not them coming back, so nothing changed.`,
+    petSay: 'The desktop pet spoke while they were away, so it is reminded not to wait for a reply.',
+    petSayReminder: (reason) =>
+      `[System reminder] They are not at the desk${reason ? ` (${reason})` : ''}. That last line was your own bubble, `
+      + 'not something they just said. Do not answer this and do not keep talking; wait until they are back.',
   },
   lamp: {
     radar: 'Radar',
@@ -610,6 +652,9 @@ const en: AreYouThereText = {
     fieldBackSeconds: 'Presence that counts as back',
     fieldPassByNotify: 'Raise an event when someone passes by',
     fieldQuietSeconds: 'Ignore the radar while the keyboard is warm',
+    petSayTitle: 'Bubble reminders while away',
+    petSayDescription: 'Remind the pet when she uses pet_say during an away stretch. The cooldown stops a reply to the reminder from triggering another one.',
+    fieldPetSayCooldown: 'Minimum gap between reminders',
     saved: 'Saved',
     saveFailed: (reason) => `Could not save: ${reason}`,
   },

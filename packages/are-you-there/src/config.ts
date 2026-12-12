@@ -30,6 +30,8 @@ export interface AreYouThereConfigSection extends WorldSection {
   notifyAway: boolean;
   /** 回到桌前之后推事件。 */
   notifyBack: boolean;
+  /** 判为离开期间，桌宠又用 pet_say 说话时推一条提醒。旧配置缺这个键时按打开算。 */
+  notifyPetSay: boolean;
   /** 用毫米波雷达判定。装完要显式打开，没插硬件时打开只会一直报「没连上」。 */
   radarEnabled: boolean;
   /** 串口号；`auto` 表示每次连接时自己枚举 USB 串口。 */
@@ -90,6 +92,10 @@ export const MAX_RADAR_BACK_SECONDS = 120;
 export const DEFAULT_RADAR_QUIET_SECONDS = 35;
 export const MAX_RADAR_QUIET_SECONDS = 3600;
 
+/** 提醒冷却的默认值与上限，秒；0 表示每次 pet_say 都提醒。 */
+export const DEFAULT_PET_SAY_COOLDOWN_SECONDS = 60;
+export const MAX_PET_SAY_COOLDOWN_SECONDS = 3600;
+
 export const ARE_YOU_THERE_DEFAULTS: AreYouThereConfigSection = {
   enabled: false,
   pollSeconds: DEFAULT_POLL_SECONDS,
@@ -101,6 +107,7 @@ export const ARE_YOU_THERE_DEFAULTS: AreYouThereConfigSection = {
   mediaKeywords: DEFAULT_MEDIA_KEYWORDS,
   notifyAway: true,
   notifyBack: true,
+  notifyPetSay: true,
   radarEnabled: false,
   radarPort: 'auto',
   radarMaxDistance: DEFAULT_RADAR_MAX_DISTANCE,
@@ -174,6 +181,12 @@ export function areYouThereConfigGroup(language: Language = 'zh'): ConfigGroup {
           type: 'boolean',
           title: c.notifyBack.title,
           description: c.notifyBack.description,
+          'x-hot': true,
+        },
+        [`${K}.notifyPetSay`]: {
+          type: 'boolean',
+          title: c.notifyPetSay.title,
+          description: c.notifyPetSay.description,
           'x-hot': true,
         },
       },

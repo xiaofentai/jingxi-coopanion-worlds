@@ -219,7 +219,7 @@ describe('text and config wiring', () => {
     }
   });
 
-  it('leaves only five switches on the config page, in order', () => {
+  it('leaves only six switches on the config page, in order', () => {
     for (const language of ['zh', 'en'] as const) {
       const group = areYouThereConfigGroup(language);
       expect(Object.keys(group.schema.properties)).toEqual([
@@ -228,6 +228,7 @@ describe('text and config wiring', () => {
         'worlds.are-you-there.radarEnabled',
         'worlds.are-you-there.notifyAway',
         'worlds.are-you-there.notifyBack',
+        'worlds.are-you-there.notifyPetSay',
       ]);
       for (const prop of Object.values(group.schema.properties)) {
         expect(prop.type).toBe('boolean');

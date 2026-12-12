@@ -31,6 +31,14 @@ export const ARE_YOU_THERE: WorldDefinition<AreYouThereConfigSection> = {
         },
         trigger: 'flush',
       },
+      {
+        type: `${ARE_YOU_THERE_ID}.pet-say`,
+        description: {
+          zh: areYouThereText('zh').event.petSay,
+          en: areYouThereText('en').event.petSay,
+        },
+        trigger: 'flush',
+      },
     ],
   },
 };
