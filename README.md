@@ -9,6 +9,8 @@
 | [`world-are-you-there`](https://www.npmjs.com/package/world-are-you-there) | [`packages/are-you-there`](packages/are-you-there) | 轮询屏幕锁没锁，把「人现在在不在桌前」写进环境提示 |
 | [`world-serverchan`](https://www.npmjs.com/package/world-serverchan) | [`packages/serverchan`](packages/serverchan) | 填一个 Server酱 SendKey，让 bot 把一句话推到 ta 的手机上 |
 | [`world-cache-keepalive`](https://www.npmjs.com/package/world-cache-keepalive) | [`packages/cache-keepalive`](packages/cache-keepalive) | 空档变长前补一条不要求回应的内部事件，让上游的前缀缓存不过期；一次缓存失效约合三千拍心跳 |
+| [`world-idle-nudge`](https://www.npmjs.com/package/world-idle-nudge) | [`packages/idle-nudge`](packages/idle-nudge) | 早晚安、小纸条、静默心跳按各自判据推事件；另给任务工具 `task`，把多步计划一件件做（主人安排的开工/收尾各说一句、中间不报，自己起的全程不说） |
+| `world-memory-ledger`（记忆树网，尚未发 npm） | [`packages/memory-ledger`](packages/memory-ledger) | 给大事记 / 超近期 / 近期与 `games/*` 做索引、到期账、召回、预激活、待办提醒与游戏路由，附九个读写记忆文件的工具 |
 
 ## 安装
 
