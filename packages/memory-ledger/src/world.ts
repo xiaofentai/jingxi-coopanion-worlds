@@ -7,13 +7,17 @@
  * - 预激活（可选）：一个定时器盯着事件库，他说完一句就替她查一次，**只推事件、不碰前缀**。
  *   所以前缀仍然是「交接时算一次」——事件是追加，不是替换。
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import {
+  appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync,
+  readdirSync, renameSync, statSync, unlinkSync, writeFileSync,
+} from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Language } from 'cortico/core/language.ts';
 import { isLanguage } from 'cortico/core/language.ts';
 import type { ToolDef, World, WorldHost, WorldWebUiDecl } from 'cortico/core/types.ts';
 import { buildBoard } from './board.ts';
+import { daysBetween } from './due.ts';
 import { ensureArchiveFile } from './archive.ts';
 import {
   MEMORY_LEDGER_ID, memoryLedgerConfigGroup, splitList, type MemoryLedgerConfigSection,
@@ -23,7 +27,12 @@ import {
   rulesText, todayFileOf, writeSettings, type LedgerSettings,
 } from './settings.ts';
 import { readRuleDocs } from './audit.ts';
-import { PRIME_LIMIT, coolEnough, primeHits, primeKey, primeText, withinDailyBudget } from './prime.ts';
+import { PRIME_LIMIT, coolEnough, primeHits, primeKey, primeText, withinDailyBudget, wroteThisTurn } from './prime.ts';
+import { findHangBlock, grandAskText, hangFingerprint, hangReviewText, resolveHangSince } from './nudge.ts';
+import {
+  firedEntry, markExpired, markPushed, parseTodoEntry, readReminders, reminderTime,
+  reminderStatus, todoEntry, todoId, writeReminders, type ReminderStore,
+} from './todo.ts';
 import { readRecent, type RecentSay } from './recent.ts';
 import { recall } from './recall.ts';
 import { buildInjection, detectGame, detectParlorStart, parseFamilyMap, type LogItem, type RouteEvent } from './route.ts';
@@ -86,6 +95,8 @@ export class MemoryLedgerWorld implements World {
   private priming = false;
   /** 他刚说的那句、那一轮她查过没有。查没查只有我们知道——工具是我们的。 */
   private activeAsk: { at: number; text: string; checkedAt: number | null } | null = null;
+  /** 最近一次写盘成功的时刻（毫秒）。刚写过的那一轮不再预激活，免得把刚写的又递回去。 */
+  private wroteAt = 0;
   /** 已经记过账的那一句。 */
   private askedKey = '';
   /** 最近一拍的时间：只在「定时器真的在跑」时才会往前走。 */
@@ -99,6 +110,10 @@ export class MemoryLedgerWorld implements World {
   private dueNoticedDay = '';
   /** 上一拍停在哪一步。`ml_check` 直接报出来，省得靠猜。 */
   private lastNote = '';
+  // ---- 待办提醒：账本在盘上（重启能重建），定时器在内存里 ----
+  /** id → 定时器。重启后由账本重建；响过/取消就从表里删掉。 */
+  private readonly todoTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private todoStore: ReminderStore = {};
 
   private readonly opts: MemoryLedgerWorldOptions;
   /** 三份索引规则，和开关一起住在 config.json 的 worlds.memory-ledger 段里。 */
@@ -195,9 +210,20 @@ export class MemoryLedgerWorld implements World {
       prime: () => this.primeStatus(),
       ask: () => this.askStatus(),
       onRecall: () => this.markRecall(),
+      onWrite: () => this.markWrote(),
       dueNotice: () => this.dueNotice(),
       route: () => this.routeStatus(),
+      nudge: () => this.nudgeTexts(),
       inGame: () => this.inGame(),
+      reminderDir: () => this.opts.botDir,
+      tzOffsetMinutes: () => this.tzOffsetMinutes(),
+      todoStatus: () => reminderStatus(readReminders(this.opts.botDir)),
+      onReminder: (action, id) => {
+        // 工具刚改过盘上的账；世界这份是启动时的快照，得重读才对得上
+        this.todoStore = readReminders(this.opts.botDir);
+        if (action === 'set') this.setTodoTimer(id);
+        else this.cancelTodoTimer(id);
+      },
     });
   }
 
@@ -230,7 +256,152 @@ export class MemoryLedgerWorld implements World {
   async start(host: WorldHost): Promise<void> {
     this.host = host;
     this.ensureArchive();
+    this.restoreTodoReminders();
     this.startPriming();
+  }
+
+  /**
+   * 宿主启动时重建待办提醒的定时器。
+   *
+   * 账本在盘上，内存定时器重启就丢——所以每次启动都过一遍：
+   * 时间还没到 → 设回去；已经过了 → 标过期、不补推（补一条晚几天的提醒只会添乱），
+   * ml_check 会报出来让人自己处理。正文被改过的（指纹对不上）也标过期，别按老时间响。
+   */
+  private restoreTodoReminders(): void {
+    const store = readReminders(this.opts.botDir);
+    let changed = false;
+    const now = Date.now();
+    const offset = this.tzOffsetMinutes();
+    for (const [id, item] of Object.entries(store)) {
+      if (item.pushedAt || item.expired) continue;
+      const at = reminderTime(item.at, offset);
+      if (at === null) { markExpired(store, id); changed = true; continue; }
+      if (at <= now) { markExpired(store, id); changed = true; continue; }
+      // 正文标记已经是「已提醒」：账本写失败也不让它重启后再响一次
+      const fired = this.todoMarkerFired(id);
+      if (fired) { markPushed(store, id, new Date().toISOString()); changed = true; continue; }
+      // 条目正文被改过：老提醒作废。正文那一句变了 id 也变了
+      if (!this.todoIdAlive(id)) { markExpired(store, id); changed = true; continue; }
+      this.setTodoTimer(id, at - now);
+    }
+    this.todoStore = store;
+    if (changed) {
+      try { writeReminders(this.opts.botDir, store); } catch { /* 标记写不回去也不影响这一轮 */ }
+    }
+  }
+
+  /** id 对应那条的标记是不是已经是「已提醒」。 */
+  private todoMarkerFired(id: string): boolean {
+    const block = this.hangBlockText(today(this.opts.timezone));
+    if (!block) return false;
+    return block.entries.some((entry) => {
+      const parsed = parseTodoEntry(entry);
+      return parsed.fired && todoId(parsed.text) === id;
+    });
+  }
+
+  /** id 对应的正文还在「还挂着」块里吗；读不到文件时保守当作还在，不让提醒误作废。 */
+  private todoIdAlive(id: string): boolean {
+    const block = this.hangBlockText(today(this.opts.timezone));
+    if (!block) return true;
+    return block.entries.some((entry) => todoId(parseTodoEntry(entry).text) === id);
+  }
+
+  /** 本地相对 UTC 的分钟数：用配置时区里「现在」和 UTC 的墙上时间差。 */
+  private tzOffsetMinutes(): number {
+    const at = parts(this.opts.timezone);
+    if (!at) return 0;
+    const localAsUtc = Date.UTC(Number(at.year), Number(at.month) - 1, Number(at.day), Number(at.hour), Number(at.minute));
+    return Math.round((localAsUtc - Date.now()) / 60_000);
+  }
+
+  /** 设一条定时器；`delayMs` 不写就从账本里的 at 现算。 */
+  private setTodoTimer(id: string, delayMs?: number): void {
+    const existing = this.todoTimers.get(id);
+    if (existing) clearTimeout(existing);
+    const item = this.todoStore[id];
+    if (!item || item.pushedAt || item.expired) return;
+    const ms = delayMs ?? (() => {
+      const at = reminderTime(item.at, this.tzOffsetMinutes());
+      return at === null ? -1 : at - Date.now();
+    })();
+    if (ms < 0) { markExpired(this.todoStore, id); return; }
+    const timer = setTimeout(() => { void this.fireTodoReminder(id); }, ms);
+    timer.unref?.();
+    this.todoTimers.set(id, timer);
+  }
+
+  private cancelTodoTimer(id: string): void {
+    const timer = this.todoTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.todoTimers.delete(id);
+  }
+
+  /**
+   * 把「还挂着」里那条的标记从 `[提醒 …]` 翻成 `[已提醒 …]`。
+   *
+   * 和写盘工具同一条规矩：先备份、写临时文件、rename、重新解析核对。
+   * 正文只换标记那几个字，条目数、块数都不许变——对不上就不落盘，账本里仍有 pushedAt 兜底。
+   */
+  private flipTodoMarker(id: string): void {
+    try {
+      const day = today(this.opts.timezone);
+      const rel = todayFileOf(this.settings).replaceAll('\\', '/');
+      if (!rel || rel.startsWith('/') || /^[a-zA-Z]:/.test(rel) || rel.split('/').includes('..')) return;
+      const file = join(this.boardFolder(), rel);
+      if (!existsSync(file)) return;
+      const before = readFileSync(file, 'utf8');
+      const doc = parseDoc(before, rel, Number(day.slice(0, 4)), day);
+      const block = findHangBlock(doc.blocks);
+      if (!block) return;
+      const hit = block.entries.find((entry) => todoId(parseTodoEntry(entry).text) === id);
+      if (!hit || !/^\[提醒 /.test(hit.text)) return;
+      const flipped = firedEntry(hit.text);
+      if (flipped === hit.text) return;
+      const after = before.replace(`- ${hit.text}`, `- ${flipped}`);
+      const check = parseDoc(after, rel, Number(day.slice(0, 4)), day);
+      if (check.blocks.length !== doc.blocks.length) return;
+      const checkBlock = findHangBlock(check.blocks);
+      if (!checkBlock || checkBlock.entries.length !== block.entries.length) return;
+
+      const backupDir = join(this.opts.botDir, 'data', 'memory-ledger');
+      mkdirSync(backupDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      copyFileSync(file, join(backupDir, `${stamp}-${basename(file)}`));
+      const old = readdirSync(backupDir).sort();
+      for (const name of old.slice(0, Math.max(0, old.length - 30))) {
+        try { unlinkSync(join(backupDir, name)); } catch { /* 删旧备份失败不影响这次 */ }
+      }
+      const tmp = `${file}.tmp-${process.pid}`;
+      writeFileSync(tmp, after, 'utf8');
+      renameSync(tmp, file);
+    } catch {
+      // 翻标记失败不影响提醒本身：账本里 pushedAt 已经记了，重启不会再响
+    }
+  }
+
+  /** 到点推一条，带可照抄的 done；响过一次就清，不重复。 */
+  private async fireTodoReminder(id: string): Promise<void> {
+    this.todoTimers.delete(id);
+    const item = this.todoStore[id];
+    if (!item || item.pushedAt || item.expired) return;
+    const language = textLanguage(this.language);
+    const text = language === 'en'
+      ? `[REMINDER] Time's up: ${item.text} (one-off). Done? ml_todo(action="done", id="${id}"). No need to answer in chat.`
+      : `【提醒】到点了：${item.text}（单次提醒）。做完了就 ml_todo(action="done", id="${id}")；不用在对话里答我。`;
+    const sent = await this.pushEvent(text, `${MEMORY_LEDGER_ID}.todo`);
+    const at = new Date().toISOString();
+    if (sent) {
+      markPushed(this.todoStore, id, at);
+      // 把正文标记翻成「已提醒」：她自己看得见响过了；重启时也不会再按老时间设定时器
+      this.flipTodoMarker(id);
+      this.probe({ at, kind: 'todo', action: 'fired', id });
+    } else {
+      // 推送失败：不标记已响，下一拍重试，免得静默丢
+      this.setTodoTimer(id, 30_000);
+      this.probe({ at, kind: 'todo', action: 'push-failed', id });
+    }
+    try { writeReminders(this.opts.botDir, this.todoStore); } catch { /* 不影响这次推送 */ }
   }
 
   /**
@@ -495,6 +666,11 @@ export class MemoryLedgerWorld implements World {
     if (this.activeAsk && this.activeAsk.checkedAt === null) this.activeAsk.checkedAt = Date.now();
   }
 
+  /** `ml_add` 写盘成功后进来一次：这一轮她写过，预激活别把刚写的又递回去。 */
+  markWrote(): void {
+    this.wroteAt = Date.now();
+  }
+
   /**
    * 到期提醒的闸：一天只放行一次。
    *
@@ -506,6 +682,86 @@ export class MemoryLedgerWorld implements World {
     if (this.dueNoticedDay === day) return false;
     this.dueNoticedDay = day;
     return true;
+  }
+
+  /**
+   * `ml_check` 回执里那两段提醒的正文。关掉的开关返回空串，回执里那一段自然消失。
+   *
+   * 「还挂着」只报多久没动，不贴全文——全文是 `ml_block(view)` 的按需动作。
+   * 改动日期靠一个内部账本记：块的指纹变了就记今天，没变就沿用旧日期。
+   */
+  nudgeTexts(): { grand: string; hang: string } {
+    const day = today(this.opts.timezone);
+    const language = textLanguage(this.language);
+    const grand = this.settings.grandAsk ? grandAskText(day, language) : '';
+    let hang = '';
+    if (this.settings.hangReview) {
+      const block = this.hangBlockText(day);
+      if (block) {
+        const since = this.hangSince(block, day);
+        hang = hangReviewText({
+          file: block.file,
+          title: block.title,
+          since,
+          days: since ? daysBetween(since, day) : null,
+        }, day, language);
+      }
+    }
+    return { grand, hang };
+  }
+
+  /**
+   * 「还挂着」自哪天起没变。
+   *
+   * 第一次没有账本时，从条目里的日期推一个起点——那条正好是「11-30 讲清的闭环」，
+   * 今天 12-08，报出来就是「8 天没动」。之后每次指纹变了就更新成那天。
+   * 账本写在埋点目录里，和 recall.jsonl 放一起；写不进去不影响回执。
+   */
+  private hangSince(block: { title: string; entries: readonly string[] }, day: string): string | null {
+    const file = join(this.opts.botDir, 'data', 'memory-ledger', 'hang-state.json');
+    const fingerprint = hangFingerprint(block.title, block.entries);
+    let previous: { hash: string; since: string } | null = null;
+    try {
+      const state = JSON.parse(readFileSync(file, 'utf8')) as { hash?: string; since?: string };
+      if (typeof state.hash === 'string'
+        && typeof state.since === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(state.since)) {
+        previous = { hash: state.hash, since: state.since };
+      }
+    } catch {
+      // 没账本 / 账本坏了：按第一次处理
+    }
+    const result = resolveHangSince(fingerprint, previous, block.entries, day);
+    if (result.changed && result.since) {
+      try {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, `${JSON.stringify({ hash: fingerprint, since: result.since })}\n`, 'utf8');
+      } catch {
+        // 写账本失败不影响这次回执；下次会再推一次
+      }
+    }
+    return result.since;
+  }
+
+  /** 今天那份里的特殊块原文；按 `findHangBlock` 找，名字改过也能接住。 */
+  private hangBlockText(day: string): { file: string; title: string; entries: readonly string[]; chars: number } | null {
+    const rel = todayFileOf(this.settings).replaceAll('\\', '/');
+    // 和 tools.ts 的 relOf 同一条规矩：绝对路径与 `..` 都不许，免得设置页把提醒指到别处
+    if (!rel || rel.startsWith('/') || /^[a-zA-Z]:/.test(rel) || rel.split('/').includes('..')) return null;
+    const file = join(this.boardFolder(), rel);
+    if (!existsSync(file)) return null;
+    try {
+      const doc = parseDoc(readFileSync(file, 'utf8'), rel, Number(day.slice(0, 4)), day);
+      const block = findHangBlock(doc.blocks);
+      if (!block) return null;
+      return {
+        file: rel,
+        title: block.title,
+        entries: block.entries.map((entry) => entry.text),
+        chars: block.body.length,
+      };
+    } catch {
+      return null;
+    }
   }
 
   /** `ml_check` 用：这一轮他说的那句 + 她查了没有。 */
@@ -563,10 +819,14 @@ export class MemoryLedgerWorld implements World {
       this.lastNote = '这一句已经查过';
       return;
     }
-    // 自抑制：这一轮她自己查过了，就不再递。昨晚那次「同一件事说两遍」就是这么来的。
-    if (this.activeAsk && this.activeAsk.checkedAt !== null && this.askedKey === key) {
+    // 自抑制：这一轮她自己查过了就不再递（昨晚那次「同一件事说两遍」就是这么来的）；
+    // 刚写过的也一样——primeOnce 每次现读文件，刚写进去的条目下一拍就是强命中，
+    // 递回去等于把她刚写的又念一遍。两种都算「这一轮她处理过记忆」。
+    const checked = !!this.activeAsk && this.activeAsk.checkedAt !== null && this.askedKey === key;
+    const wrote = !!this.activeAsk && wroteThisTurn(this.wroteAt, this.activeAsk.at);
+    if (checked || wrote) {
       this.primedFor = key;
-      this.lastNote = '这一轮她自己查过，不重复递';
+      this.lastNote = checked ? '这一轮她自己查过，不重复递' : '这一轮刚写过记忆，不重复递';
       return;
     }
 
@@ -630,12 +890,16 @@ export class MemoryLedgerWorld implements World {
    * `piggyback` = 搭在下一次模型调用上，不额外开一轮；这个时机不支持就退回 `flush`。
    */
   private async pushPrime(text: string): Promise<boolean> {
+    return this.pushEvent(text, `${MEMORY_LEDGER_ID}.prime`);
+  }
+
+  private async pushEvent(text: string, type: string): Promise<boolean> {
     const host = this.host as unknown as {
       pushDeferred?: (event: unknown, opts?: unknown) => Promise<unknown> | unknown;
     } | null;
     const push = host?.pushDeferred;
     if (typeof push !== 'function') return false;
-    const event = { type: `${MEMORY_LEDGER_ID}.prime`, origin: 'internal', render: () => text };
+    const event = { type, origin: 'internal', render: () => text };
     // 先用 `flush`：`are-you-there` 在生产里用的就是这个，能确认这版宿主认它。
     // `piggyback`（搭下一次调用、不额外开一轮）更好，但它在这版宿主里没被验证过，做后备。
     try {
@@ -661,6 +925,9 @@ export class MemoryLedgerWorld implements World {
       clearInterval(this.primeTimer);
       this.primeTimer = null;
     }
+    // 提醒定时器内存里的清掉；账本在盘上，下次启动会重建
+    for (const timer of this.todoTimers.values()) clearTimeout(timer);
+    this.todoTimers.clear();
     // 最后一轮也要落账，否则「她到底查没查」会少一条
     this.settleAsk();
     this.host = null;
@@ -729,6 +996,14 @@ export class MemoryLedgerWorld implements World {
             key: 'gameRoute', label: c.gameRoute.title, kind: 'bool',
             value: s.gameRoute, hint: c.gameRoute.description,
           },
+          {
+            key: 'grandAsk', label: c.grandAsk.title, kind: 'bool',
+            value: s.grandAsk, hint: c.grandAsk.description,
+          },
+          {
+            key: 'hangReview', label: c.hangReview.title, kind: 'bool',
+            value: s.hangReview, hint: c.hangReview.description,
+          },
         ],
       },
     ];
@@ -768,6 +1043,8 @@ export class MemoryLedgerWorld implements World {
         preactivate: bool('preactivate', this.settings.preactivate),
         preactivatePerDay: number('preactivatePerDay', this.settings.preactivatePerDay),
         gameRoute: bool('gameRoute', this.settings.gameRoute),
+        grandAsk: bool('grandAsk', this.settings.grandAsk),
+        hangReview: bool('hangReview', this.settings.hangReview),
         rules: this.settings.rules.map((rule, index) => ({
           file: text(`file${index}`, rule.file),
           days: number(`days${index}`, rule.days),

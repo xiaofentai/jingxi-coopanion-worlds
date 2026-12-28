@@ -16,6 +16,11 @@ import { fillArchiveTemplate } from './settings.ts';
 import { extractDates, recall, type RecallHit } from './recall.ts';
 import type { RecentSay } from './recent.ts';
 import { firstLine, parseDoc, type Block, type Doc } from './parse.ts';
+import {
+  fingerprint, parseReminderTime, parseTodoEntry, readReminders, reminderStatus,
+  todoEntry, todoId, writeReminders,
+} from './todo.ts';
+import { findHangBlock } from './nudge.ts';
 import { appendBullets, appendRawLines, deleteInBlock, dropBlock, editInBlock, ensureBlock, ensureDayBlock, ensureMonthBlock, findBlocks, handleOf, mergeBlocks, moveBlock, regionsOf, renameInBlock, rewriteBlock } from './write.ts';
 
 /** 一条记忆最多这么长；超了说明该拆成两条，而不是让它继续长。 */
@@ -75,6 +80,12 @@ export interface LedgerToolOptions {
   /** 召回被调用时通知一声，用来把这一轮标成「查过了」。 */
   onRecall?: () => void;
   /**
+   * 写盘成功后通知一声，用来把这一轮标成「写过了」——
+   * 预激活下一拍会现读文件，刚写进去的条目会立刻变成强命中，再递回去就是重复。
+   * 没接就不通知（脚本 / 测试）。
+   */
+  onWrite?: () => void;
+  /**
    * 到期提醒的闸：传进「到期几块」，返回今天还能不能提。
    *
    * 由世界实现「一天一次」——工具是纯函数，记不住日子。没接就不提醒。
@@ -82,6 +93,27 @@ export interface LedgerToolOptions {
   dueNotice?: (overdue: number) => boolean;
   /** 游戏路由的状态：开关、上一拍、推过几局。 */
   route?: () => { on: boolean; note: string; games: number };
+  /**
+   * 两条整理时提醒的正文：大事记那一问 + 「还挂着」多久没动。
+   *
+   * 只挂 `ml_check`（她整理时才调），不做定时推送——定时推的那条和预激活拼在一起，
+   * 她把两段都当成「不用回」的只读通知。回执里没有这层歧义。
+   * 没接就不插（脚本 / 测试）。
+   */
+  nudge?: () => { grand: string; hang: string };
+  /**
+   * 待办提醒落账后通知世界：世界据此重建内存定时器（重启后账本还在，定时器得重新设）。
+   * 参数是账本里那条提醒的 id。没接就不通知（脚本 / 测试）。
+   */
+  onReminder?: (action: 'set' | 'cancel', id: string) => void;
+  /** 本地相对 UTC 的分钟数，把 `in=30m` 算成本地墙上时间。没接按 0（UTC）。 */
+  tzOffsetMinutes?: () => number;
+  /** 现在的 UTC 毫秒；只给 `in=` 算时间用。没接用 Date.now()。测试可冻结时间。 */
+  nowMs?: () => number;
+  /** 待办账本所在目录（botDir）。没接就不落提醒账——工具仍可写条目。 */
+  reminderDir?: () => string;
+  /** 待办提醒的状态，`ml_check` 报一行。没接就不报。 */
+  todoStatus?: () => { total: number; pending: number; expired: number; next: string | null };
   /**
    * 正在打牌吗。打牌时该给的是路由推的角色经验，不是临时翻旧账——
    * `ml_recall` 直接回绝，让位给路由。没接就不拦（脚本 / 测试）。
@@ -171,13 +203,15 @@ function hasClockTime(text: string): boolean {
 }
 
 /**
- * 写进流水的无日期特殊块（「还挂着」这类）且正文里有时刻时，回执提醒她用闹钟。
- * 只给动作，不替她算提前量；这块本身不是调度表。
+ * 写进流水的无日期特殊块（「还挂着」这类）且正文里有时刻时，回执指路 `ml_todo`。
+ *
+ * 以前这里说「用 alarm_set」——被证明没用（她看过很多次从没设过），
+ * 而且现在 ml_todo 能带时间参数、到点自己推，别再让她去找另一个工具。
  */
 function specialTimeHint(rel: string, block: Block, text: string, opts: LedgerToolOptions): string {
   const flow = new Set([todayFileOf(opts), opts.pastFile().trim() || DEFAULT_PAST_FILE]);
   if (!flow.has(rel) || block.kind !== 'special' || !hasClockTime(text)) return '';
-  return `（这条里写了时间。要定时提醒就用 \`alarm_set\`；「${block.title}」不会自己到点提醒。）`;
+  return `（这条里写了时间。要单次提醒就用 \`ml_todo(action="add", text="…", in="30m")\`——它到点会推，响过就清；单纯写在正文里的时刻不会自己提醒。）`;
 }
 
 /** 这份文件的条目上限：来自它自己的 catalog 规则第 4 段，没有就是 0（不管）。 */
@@ -392,6 +426,19 @@ function check(args: Args, opts: LedgerToolOptions): string {
       lines.push(`游戏路由：开｜已推 ${r.games} 局${note}`);
     }
   }
+  // 待办提醒：只报状态，不替她管——过期未处理的要单独点出来，别静默丢
+  if (opts.todoStatus) {
+    const t = opts.todoStatus();
+    const next = t.next ? t.next.slice(5).replace('T', ' ') : '没有';
+    const expired = t.expired ? `｜过期 ${t.expired} 条未处理（用 ml_todo(view) 看）` : '';
+    lines.push(`待办：${t.total} 条｜待响 ${t.pending} 条｜下一次 ${next}${expired}`);
+  }
+  // 整理时才给的两条：她为处理记忆才调这个工具，回执里的话不会被当成「不用回的通知」
+  if (opts.nudge) {
+    const n = opts.nudge();
+    if (n.grand) lines.push('', '### 想记进大事记的', n.grand);
+    if (n.hang) lines.push('', '### 还挂着', n.hang);
+  }
   // 开口召回：这一轮他说的那句、她查了没有。
   if (opts.ask) {
     const ask = opts.ask();
@@ -513,6 +560,8 @@ function add(args: Args, opts: LedgerToolOptions): string {
   }
 
   const outcome = save(file, added.text, opts.backupDir());
+  // 写盘成功了才通知：这一轮她处理过记忆，预激活别把刚写的又递回去。
+  opts.onWrite?.();
 
   const lines = [`已记进 ${rel}「${block}」，第 ${after.blocks.length} 块`];
   if (created.created) lines.push(`（新建了「${block}」这一块）`);
@@ -527,7 +576,7 @@ function add(args: Args, opts: LedgerToolOptions): string {
   if (fresh) lines.push(`（${rel} 原来没有，这次建起来了）`);
   // 到上限的 80% 就提醒（软限），不拦写入
   if (entryCap > 0 && entriesAfter >= entryCap * SOFT_RATIO && entriesAfter <= entryCap) {
-    lines.push(`（${rel} 现在 ${entriesAfter}/${entryCap} 条，到 ${Math.round((entriesAfter / entryCap) * 100)}% 了：整理时挑最旧的几条 ml_delete(…, keep=true) 到归档。没空就 alarm_set 30 分钟后提醒自己。）`);
+    lines.push(`（${rel} 现在 ${entriesAfter}/${entryCap} 条，到 ${Math.round((entriesAfter / entryCap) * 100)}% 了：整理时挑最旧的几条 ml_delete(…, keep=true) 到归档。没空就 ml_todo(action="add", text="整理${rel.replace(/\.md$/, '')}", in="30m") 半小时后再收。）`);
   }
   // 写入时算关联：只递「别处也写过」的那一条。刚写的这一块里的旧条目她本来就看得见，
   // 拿刚写的那句话去比对又必然命中，于是回执永远跟着三行凑数的「可能相关」——那不是线索，是噪音。
@@ -895,7 +944,8 @@ function rename(args: Args, opts: LedgerToolOptions): string {
  * 把同一份文件里的几块并成一块。整理 `games/*` 用：不同局、同一身份并成一块。
  *
  * 只做机械部分（拼接、换标题、删掉其余块），条目一条不动——「同类教训留一条」
- * 是她的判断，拼完她自己删。前缀里的文件不许合并：日期归属一变，覆盖就数不准。
+ * 是她的判断，拼完她自己删。规则文件（前缀里那几份）**只在日期归属不变时**才许合并：
+ * 覆盖按日期算，改掉日期就数不准；同一天被劈开的两块属于恢复动作，要放行。
  */
 function merge(args: Args, opts: LedgerToolOptions): string {
   const folder = opts.folder();
@@ -1027,6 +1077,118 @@ function forget(args: Args, opts: LedgerToolOptions): string {
   ].join('\n');
 }
 
+/**
+ * `ml_todo`：`ml_add` 的语义化版本，只写「还挂着」那块——接下来一段时间要留意的都记这。
+ *
+ * 为什么单独一个工具（而不是让她记 `ml_add(file=…, block=还挂着)`）：
+ * 她 11-19 已经证明「工具里没有的动作就自己找出路」——那次为了开一块试了六次。
+ * 这次要是还让她拼 file/block，她又会用 write_file 建 out-of-band 的 todo.md。
+ */
+function todoTool(args: Args, opts: LedgerToolOptions): string {
+  const action = str(args, 'action') || 'view';
+  const folder = opts.folder();
+  const today = opts.today();
+  const year = Number(today.slice(0, 4));
+  const rel = todayFileOf(opts);
+  const file = fileOf(folder, rel);
+  if (!file) return `（${rel} 读不到；待办写在今天那份里。）`;
+  const doc = fileExists(file) ? parseDoc(readText(file), rel, year, today) : null;
+  const block = doc ? findHangBlock(doc.blocks) : null;
+  if (!doc || !block) return `（${rel} 里没有「还挂着」那块，先建起来再用 ml_todo。）`;
+  const handle = handleOf(block);
+
+  const botDir = opts.reminderDir?.() ?? '';
+  const store = botDir ? readReminders(botDir) : {};
+  const tz = opts.tzOffsetMinutes?.() ?? 0;
+
+  if (action === 'view') {
+    const rows = block.entries.map((entry, index) => {
+      const { text, at, fired } = parseTodoEntry(entry.text);
+      const id = todoId(text);
+      const reminder = store[id];
+      const mark = fired || reminder?.pushedAt ? '（提醒已响过）' : reminder?.expired ? '（提醒已过期）' : at ? `（提醒 ${at}）` : '';
+      return `${index + 1}. ${text}${mark}`;
+    });
+    const stat = reminderStatus(store);
+    const next = stat.next ? stat.next.slice(5).replace('T', ' ') : '没有';
+    return [
+      `「还挂着」${block.entries.length} 条（接下来要留意的都在这）：`,
+      ...(rows.length ? rows : ['（现在是空的。）']),
+      `提醒：待响 ${stat.pending} 条｜过期 ${stat.expired} 条｜下一次 ${next}`,
+      '了结一条用 ml_todo(action="done", n=条号)；加一条带提醒用 ml_todo(action="add", text="…", in="30m") 或 at="YYYY-MM-DDTHH:mm"。',
+    ].join('\n');
+  }
+
+  if (action === 'add') {
+    const text = str(args, 'text');
+    if (!text) return '（没写 text，没有动文件。）';
+    if (text.length > TEXT_MAX) return `（${text.length} 字，超过 ${TEXT_MAX}；拆成两条。）`;
+    if (text.startsWith('[')) return '（正文别以 `[` 开头——那是提醒标记的位置，工具会自己加。）';
+
+    const parsed = parseReminderTime(str(args, 'at'), str(args, 'in'), (opts.nowMs?.() ?? Date.now()), tz, today);
+    if (!parsed.ok) return `（${parsed.error}没有写盘。）`;
+    const entry = todoEntry(text, parsed.at || null);
+
+    const before = parseDoc(readText(file), rel, year, today);
+    const staged = parseDoc(before.text, rel, year, today);
+    const added = appendBullets(staged, handle, [entry]);
+    if ('error' in added) return `（${added.error}）`;
+    const after = parseDoc(added.text, rel, year, today);
+    if (entriesCount(after) !== entriesCount(before) + 1) return '（核对不通过：条目数没多一条，没有写盘。）';
+    const outcome = save(file, added.text, opts.backupDir());
+
+    const lines = [`已记进「${handle}」：${text}`];
+    if (parsed.at) {
+      if (!botDir) {
+        lines.push('（这个宿主没有提醒账本目录；正文里记了时间，但到点不会自动提醒。）');
+      } else {
+        const id = todoId(text);
+        store[id] = { at: parsed.at, text, fingerprint: fingerprint(text) };
+        try { writeReminders(botDir, store); } catch { /* 账本写失败：正文时间还在，用户能看见 */ }
+        opts.onReminder?.('set', id);
+        lines.push(`（提醒 ${parsed.at} 到点推一条；单次，响过就清。）`);
+      }
+    }
+    lines.push(commitLine(outcome));
+    return lines.join('\n');
+  }
+
+  if (action === 'done') {
+    const id = str(args, 'id');
+    // n 是整数参数：模型会传数字而不是字符串，str() 只认字符串会把数字丢掉
+    const numbered = typeof args.n === 'number' ? args.n : Number(str(args, 'n'));
+    let target: { entry: string; id: string } | null = null;
+    if (id) {
+      const found = block.entries.find((entry) => todoId(parseTodoEntry(entry.text).text) === id);
+      if (found) target = { entry: found.text, id };
+    } else if (Number.isInteger(numbered) && numbered > 0 && numbered <= block.entries.length) {
+      const entry = block.entries[numbered - 1];
+      target = { entry: entry.text, id: todoId(parseTodoEntry(entry.text).text) };
+    }
+    if (!target) return '（没找到这条：给 id= 或 n= 条号，先看 ml_todo(action="view")。）';
+
+    const result = deleteInBlock(doc, handle, target.entry);
+    if ('error' in result) return `（${result.error}）`;
+    const after = parseDoc(result.text, rel, year, today);
+    if (entriesCount(after) !== entriesCount(doc) - 1) return '（核对不通过，没有写盘。）';
+    const outcome = save(file, result.text, opts.backupDir());
+
+    if (botDir && store[target.id]) {
+      delete store[target.id];
+      try { writeReminders(botDir, store); } catch { /* 正文已删；残留账本下次会被 stale 自检发现 */ }
+      opts.onReminder?.('cancel', target.id);
+    }
+    return `已了结「${parseTodoEntry(target.entry).text}」，还剩 ${after.blocks.find((b) => handleOf(b) === handle)?.entries.length ?? 0} 条。\n${commitLine(outcome)}`;
+  }
+
+  return '（action 只认 add / done / view。）';
+}
+
+/** 和 existsSync 一样，抽出来方便测试替身。 */
+function fileExists(file: string): boolean {
+  try { return existsSync(file) && statSync(file).isFile(); } catch { return false; }
+}
+
 export const LEDGER_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   {
     name: 'ml_check',
@@ -1067,7 +1229,7 @@ export const LEDGER_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         text: { type: 'string', description: `一条要说清的事，最多 ${TEXT_MAX} 字；超了拆两条。` },
         file: { type: 'string', description: '写进哪份，不写就是今天那份（设置里的「今天那份」）。' },
-        block: { type: 'string', description: '写进哪一块：日期块写 `11-10`；**`games/*` 这类文件可以直接写身份名**（`当守卫`），那块不存在会新建。不写就是今天那一块。' },
+        block: { type: 'string', description: '写进哪一块：日期块写 `11-10`；**特殊块写它的标题**（如 `还挂着`），**`games/*` 这类文件可以直接写身份名**（`当守卫`），块不存在会新建。不写就是今天那一块。' },
 
         first: { type: 'boolean', description: '插到这一块的最前面。写「这一天的第一句话」时用它；不写就是追加到末尾。' },
       },
@@ -1084,7 +1246,7 @@ export const LEDGER_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         from: { type: 'string', description: '源文件，如 `超近期.md`。' },
         block: { type: 'string', description: '要搬的块，如 `11-08`。' },
-        to: { type: 'string', description: '目标文件，如 `近期.md`。给了 text 时可以不写（默认进「再往前那份」）；没给 text 时必写。' },
+        to: { type: 'string', description: '目标文件，如 `近期.md`。不给也行：给了 text 就进「再往前那份」，没给 text 就按这份文件自己的归档设置归位（近期按月、大事记固定那份）。只有这份文件没配归档时才必须写。' },
         text: { type: 'string', description: '压好的正文（多行用换行）。给了就是「换正文搬过去」：原文不留底，回执会报压缩比。不给就是原样搬。' },
       },
       required: ['from', 'block'],
@@ -1117,15 +1279,15 @@ export const LEDGER_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         file: { type: 'string', description: '哪份文件，不写就是今天那份（设置里的「今天那份」）。' },
         block: { type: 'string', description: '哪一块：日期块写 `11-10`；特殊块写它现在的标题。' },
         old: { type: 'string', description: '要删的那一条里的一小段原文。' },
-        keep: { type: 'boolean', description: '`true` = 先整条归档再删（进设置里的归档文件，不进前缀、不再回来）。不写就是真删。' },
-        to: { type: 'string', description: '配合 keep：归档到这一份。不写就用设置里的归档文件。单独给 to 也会走归档。' },
+        keep: { type: 'boolean', description: '`true` = 先整条归档再删（进这份文件自己的归档：近期按月、大事记固定那份；不进前缀、不再回来）。不写就是真删。' },
+        to: { type: 'string', description: '配合 keep：归档到这一份。不写就按这份文件自己的归档设置。单独给 to 也会走归档。' },
       },
       required: ['block', 'old'],
     },
   },
   {
     name: 'ml_merge',
-    description: '把同一份文件里的几块并成一块：按文件里的先后顺序拼正文，标题换成 into，其余块删掉，条目一条不丢（回执会核对条目数）。整理 `games/*` 用——不同局、同一身份并成一块，标题只写身份（`## 当狼`）。前缀里的文件不许合并：那会改掉日期归属，覆盖就数不准。',
+    description: '把同一份文件里的几块并成一块：按文件里的先后顺序拼正文，标题换成 into，其余块删掉，条目一条不丢（回执会核对条目数）。整理 `games/*` 用——不同局、同一身份并成一块，标题只写身份（`## 当狼`）。**合并会改掉块的日期归属时会被拒绝**（前缀里的文件靠日期算覆盖）；同一天被劈开的两块、同一身份这种日期不变的合并照常允许。',
     tags: ['write'],
     parameters: {
       type: 'object',
@@ -1157,6 +1319,24 @@ export const LEDGER_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       required: ['action', 'block'],
     },
   },
+  {
+    name: 'ml_todo',
+    description: '记「接下来一段时间要留意的事」——要我做的、等谁做的、日常要盯的，都往这里放，写在 `超近期.md` 的「还挂着」那块。`view` 按条号列出（哪条设了提醒、几点）；`add` 加一条，可带单次提醒（`in="30m"` / `2h` / `3d` 或 `at="2026-12-15T09:00"`，最多排 30 天）；`done` 了结一条（给条号 `n` 或 `id`）。提醒到点会自动推一条，响过一次就清，不重复。提醒是单次的，要再提醒就再加。',
+    tags: ['read', 'write'],
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['view', 'add', 'done'], description: '`view` 看现在有哪些；`add` 加一条；`done` 了结一条。' },
+        text: { type: 'string', description: '`add` 用：要留意的那件事，一句话写清什么事、为什么、跟谁有关。' },
+        at: { type: 'string', description: '`add` 用：单次提醒的本地时间，写全 `YYYY-MM-DDTHH:mm`。和 `in` 二选一。' },
+        in: { type: 'string', description: '`add` 用：多久以后提醒，如 `30m` / `2h` / `3d`（可跨天）。和 `at` 二选一。当场算成绝对时间。' },
+        n: { type: 'integer', description: '`done` 用：条号，先看 `ml_todo(action="view")`。' },
+        id: { type: 'string', description: '`done` 用：条目的稳定 id（view 回执里没有就给 n）。' },
+      },
+      required: ['action'],
+    },
+  },
 ];
 
 /** 把声明和实现绑起来。 */
@@ -1173,6 +1353,7 @@ export function createLedgerTools(opts: LedgerToolOptions): ToolDef[] {
         if (decl.name === 'ml_delete') return remove(args, opts);
         if (decl.name === 'ml_merge') return merge(args, opts);
         if (decl.name === 'ml_block') return blockTool(args, opts);
+        if (decl.name === 'ml_todo') return todoTool(args, opts);
         return `（没有这个工具：${decl.name}）`;
       } catch (err) {
         return `（出错了：${err instanceof Error ? err.message : String(err)}）`;

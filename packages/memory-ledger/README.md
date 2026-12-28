@@ -5,7 +5,7 @@
 给三份流水做索引和路由，同时给 bot 一套改文件、找旧事的工具。和 `world-memory-card` 的分工是：**card 只把常驻 / 偏好 / 记忆整份装进前缀（按字数截断）；这里只管大事记、超近期、近期和 `games/*` 的目录、到期账、召回、预激活与路由。**
 
 - **出卡**：三份流水一天一行（清单只给件数）。到期的块、条目的余量，都在目录末尾报出来；整份文件不再在这里重复。
-- **八个工具**：`ml_check` / `ml_recall` / `ml_add` / `ml_edit` / `ml_delete` / `ml_move` / `ml_merge` / `ml_block`。
+- **九个工具**：`ml_check` / `ml_recall` / `ml_add` / `ml_edit` / `ml_delete` / `ml_move` / `ml_merge` / `ml_block` / `ml_todo`。
 - **不调用模型、不联网**：出卡是纯字符串处理；工具只读写你目录里的文件，每次落盘前先备份、写临时文件、重新解析核对。
 
 ## 和记忆卡的区别
@@ -15,7 +15,7 @@
 | 管哪些文件 | 常驻 / 偏好 / 记忆 | 大事记 / 超近期 / 近期 / `games/*` |
 | 怎么装 | 整份，不截断（字数只是提醒线） | 一天一行、清单只给件数 |
 | 规则写在 | card 的规则槽（仍支持旧模式） | World 配置页只有启用开关；其余在「设置」页 |
-| 能不能改文件 | 不能，只读 | 能，八个工具 |
+| 能不能改文件 | 不能，只读 | 能，九个工具 |
 | 超限了怎样 | 回执报还剩多少字未载入 | 报进「该整理的」，等她搬 |
 
 一句话：card 管「整份装进去」，ledger 管「留几天、怎么找、怎么路由」。
@@ -30,8 +30,9 @@
 | `ml_edit` | 改块内一处文字（碰不到标题） |
 | `ml_delete` | 删一条；给 `keep=true` 就**先整条归档再删**（不再回来） |
 | `ml_move` | 整块搬走；给了 `text` 就用新正文替换（压进下一层） |
-| `ml_merge` | 同一份文件里几块并成一块，只对不在规则里的文件开放 |
+| `ml_merge` | 同一份文件里几块并成一块；会改掉块的日期归属时拒绝（同一天的几块照常合） |
 | `ml_block` | 对整块四件事：`view` 看原文（按条编号，`offset` 接着看）、`write` 重写正文、`delete` 删掉（不进归档）、`rename` 改标题 |
+| `ml_todo` | 待办：写进「还挂着」块；`view` / `add`（可带单次提醒 `in="30m"`、`at=…`）/ `done` |
 
 ## 设置
 
@@ -44,7 +45,7 @@ World 配置页现在只有一个**启用开关**，默认关。启用前请使�
 | 大事记 | 索引文件、保留天数、条目上限、归档到哪 |
 | 近期 | 索引文件、保留天数、条目上限、归档到哪（按月份分文件） |
 | 超近期 | 索引文件、保留天数、条目上限；不归档 |
-| 公共设置 | 记忆目录、开口召回、预激活、预激活每天次数、游戏路由 |
+| 公共设置 | 记忆目录、开口召回、预激活、预激活每天次数、游戏路由、体检时问大事记 / 报「还挂着」 |
 
 三份索引默认：
 
@@ -59,7 +60,7 @@ World 配置页现在只有一个**启用开关**，默认关。启用前请使�
 - 天数：超过窗口的块进「该整理的」；提醒比清理慢一天。
 - 条数：到 80% 报账，到 100% 拒写；`0` = 不限。
 - `games/*` 不进索引，只由路由按文件头映射取块。
-- 首次启动会把 `config.json` 里旧的文件槽、开关和 `catalog` 规则迁到设置文件；之后以设置文件为准。
+- 首次启动会把 `config.json` 里旧的文件槽、开关和 `catalog` 规则迁到同一份 `config.json` 的 `worlds.memory-ledger.settings` 段；之后以这一段为准。
 
 ## 安装
 
@@ -115,7 +116,8 @@ villager: 当民
 cd packages/memory-ledger
 node --test tests/parse.test.ts tests/board.test.ts tests/write.test.ts tests/tools.test.ts \
   tests/archive.test.ts tests/recall.test.ts tests/text.test.ts tests/recent.test.ts \
-  tests/prime.test.ts tests/audit.test.ts tests/route.test.ts tests/settings.test.ts
+  tests/prime.test.ts tests/audit.test.ts tests/route.test.ts tests/settings.test.ts \
+  tests/nudge.test.ts tests/todo.test.ts
 ```
 
 需要 Node 22 以上。`src/` 里就是运行时真正加载的源码，没有构建步骤。

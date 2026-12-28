@@ -222,6 +222,31 @@ test('ml_block rename 找不到块时不动盘', () => {
   });
 });
 
+test('ml_check 在回执里附上大事记那一问和还挂着全文', () => {
+  sandbox((box) => {
+    const receipt = box.run('ml_check', {});
+    assert.match(receipt, /### 想记进大事记的\n今天发生不少事，挑一件最值得留久的写进大事记/);
+    assert.match(receipt, /### 还挂着\n「还挂着」上次改动/);
+    // 不报开关和上次推送日期——那是给人排障的，不是给她读的
+    assert.doesNotMatch(receipt, /定时提醒：/);
+  }, '超近期.md', RULES, '2026-11-10', {
+    nudge: () => ({
+      grand: '今天发生不少事，挑一件最值得留久的写进大事记。',
+      hang: '「还挂着」上次改动 11-30，已经 8 天没动。',
+    }),
+  });
+});
+
+test('ml_check 的两段提醒可以各自关掉，关掉的段不出现在回执里', () => {
+  sandbox((box) => {
+    const receipt = box.run('ml_check', {});
+    assert.doesNotMatch(receipt, /想记进大事记的/);
+    assert.match(receipt, /### 还挂着/);
+  }, '超近期.md', RULES, '2026-11-10', {
+    nudge: () => ({ grand: '', hang: '「还挂着」上次改动 11-30，已经 8 天没动。' }),
+  });
+});
+
 test('ml_check 报出首行不合格的块（抄流水第一条的那种）', () => {
   // 只有 catalog 会把首行搬进目录，所以规则要写成 catalog
   sandbox((box) => {
@@ -297,7 +322,9 @@ test('ml_add：到 80% 报到但照写，写满上限后拒绝', () => {
     const at80 = box.run('ml_add', { file: '大事记.md', block: '2026-11', text: '第四条。' });
     assert.match(at80, /已记进 大事记\.md/);
     assert.match(at80, /现在 4\/5 条，到 80%/);
-    assert.match(at80, /alarm_set/);
+    // 别再让她去找 alarm_set（World 侧够不到，她也没用过）；指路 ml_todo
+    assert.match(at80, /ml_todo\(action="add"/);
+    assert.doesNotMatch(at80, /alarm_set/);
 
     // 再写一条正好写满 5 条（100%），仍然允许
     const full = box.run('ml_add', { file: '大事记.md', block: '2026-11', text: '第五条。' });
@@ -702,15 +729,15 @@ test('同一天同一块里再记一条，不再凑「可能相关」', () => {
   });
 });
 
-test('写进还挂着且正文有时刻：回执提示用 alarm_set', () => {
+test('写进还挂着且正文有时刻：回执指路 ml_todo', () => {
   sandbox((box) => {
     const receipt = box.run('ml_add', {
       block: '还挂着',
       text: '今晚 20:00 凌星六人桌、20:30 另一张桌，别白排。',
     });
     assert.match(receipt, /这条里写了时间/);
-    assert.match(receipt, /要定时提醒就用 `alarm_set`/);
-    assert.match(receipt, /「还挂着」不会自己到点提醒/);
+    assert.match(receipt, /要单次提醒就用 `ml_todo/);
+    assert.match(receipt, /单纯写在正文里的时刻不会自己提醒/);
   });
 });
 
@@ -727,7 +754,8 @@ test('相对时长、无时刻、非流水特殊块都不报闹钟', () => {
     const games = box.run('ml_add', {
       file: 'games/狼人杀.md', block: '读局', text: '20:00 报到。',
     });
-    assert.doesNotMatch(games, /alarm_set/);
+    // games/* 不是流水，不提示时刻，也不该出现 ml_todo 的指路
+    assert.doesNotMatch(games, /ml_todo/);
   });
 });
 
@@ -739,7 +767,7 @@ test('ml_block 整块重写还挂着，带时刻也提示', () => {
       text: '- 20:00 凌星六人桌，提前核一遍。\n- 备份拷到不联网盘。\n',
     });
     assert.match(receipt, /这条里写了时间/);
-    assert.match(receipt, /`alarm_set`/);
+    assert.match(receipt, /ml_todo\(action="add"/);
   });
 });
 
@@ -876,6 +904,21 @@ test('到期不到 2 块就不提：只差一天的不吵', () => {
     const receipt = box.run('ml_add', { text: '今天一行。' });
     assert.doesNotMatch(receipt, /到期没搬/);
   }, '超近期.md', '超近期.md|catalog|4|', '2026-11-12', { dueNotice: () => true });
+});
+
+test('ml_add 写盘成功才通知 onWrite；没写盘不通知', () => {
+  let writes = 0;
+  sandbox((box) => {
+    const ok = box.run('ml_add', { text: '写进去的一行。' });
+    assert.match(ok, /已记进/);
+    assert.equal(writes, 1, '写盘成功要通知世界：这一轮写过，预激活别把刚写的又递回去');
+    const bad = box.run('ml_add', { text: '' });
+    assert.match(bad, /没写内容/);
+    assert.equal(writes, 1, '空内容没写盘，不该通知');
+    const multi = box.run('ml_add', { text: '- 一条\n- 两条' });
+    assert.match(multi, /一次只加一条/);
+    assert.equal(writes, 1, '核对不通过没写盘，不该通知');
+  }, '超近期.md', RULES, '2026-11-10', { onWrite: () => { writes += 1; } });
 });
 
 test('到期时体检只给一句提示，不把正文灌进回执', () => {

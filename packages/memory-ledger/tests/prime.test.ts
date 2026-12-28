@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { PRIME_COOLDOWN_MS, coolEnough, primeHits, primeKey, primeText, withinDailyBudget } from '../src/prime.ts';
+import { PRIME_COOLDOWN_MS, WRITE_SKEW_MS, coolEnough, primeHits, primeKey, primeText, withinDailyBudget, wroteThisTurn } from '../src/prime.ts';
 import type { RecallHit } from '../src/recall.ts';
 
 function hit(handle: string, text: string, tier: 'strong' | 'weak' = 'strong', file = '近期.md'): RecallHit {
@@ -53,6 +53,14 @@ test('日预算：额度内放行，用完就不推，0 表示不限', () => {
   assert.equal(withinDailyBudget(3, 3), false);
   assert.equal(withinDailyBudget(4, 3), false);
   assert.equal(withinDailyBudget(99, 0), true, '0 = 不限');
+});
+
+test('刚写过的那一轮不再预激活：写在他说话之后就算，之前的不算', () => {
+  const askedAt = 10_000;
+  assert.equal(wroteThisTurn(0, askedAt), false, '从没写过，不拦');
+  assert.equal(wroteThisTurn(askedAt + 1, askedAt), true, '写完紧接着轮末就钩子');
+  assert.equal(wroteThisTurn(askedAt - WRITE_SKEW_MS, askedAt), true, '宿主事件时钟早几秒也算这一轮');
+  assert.equal(wroteThisTurn(askedAt - WRITE_SKEW_MS - 1, askedAt), false, '写在他说话之前很久，是上一轮');
 });
 
 test('长条目截断并标出来；空结果返回空串', () => {

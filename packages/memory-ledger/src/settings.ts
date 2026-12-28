@@ -37,6 +37,10 @@ export interface LedgerSettings {
   preactivate: boolean;
   preactivatePerDay: number;
   gameRoute: boolean;
+  /** 跑 `ml_check` 时，回执末尾问一句「挑一件写进大事记」。默认开。 */
+  grandAsk: boolean;
+  /** 跑 `ml_check` 时，回执末尾报「还挂着」多久没动（不贴全文）。默认开。 */
+  hangReview: boolean;
   rules: LedgerRule[];
 }
 
@@ -82,6 +86,9 @@ export function clampSettings(value: Partial<LedgerSettings> | null | undefined,
     preactivate: clampBool(value?.preactivate, fallback.preactivate),
     preactivatePerDay: clampInt(value?.preactivatePerDay, fallback.preactivatePerDay, 0, 20),
     gameRoute: clampBool(value?.gameRoute, fallback.gameRoute),
+    // 新增的两个开关：老配置没有这两个键时沿用兜底值（开），不把已有用户的提醒关掉
+    grandAsk: clampBool(value?.grandAsk, fallback.grandAsk),
+    hangReview: clampBool(value?.hangReview, fallback.hangReview),
     rules: fallback.rules.map((base, index) => {
       const raw = (incoming[index] ?? {}) as Partial<LedgerRule>;
       return {
@@ -128,10 +135,13 @@ export function seedSettings(cfg: MemoryLedgerConfigSection): LedgerSettings {
     preactivate: cfg.preactivate === true,
     preactivatePerDay: clampInt(cfg.preactivatePerDay, 20, 0, 20),
     gameRoute: cfg.gameRoute === true,
+    grandAsk: true,
+    hangReview: true,
     rules,
   }, {
     folder: 'workspace', recallOnSpeak: false, preactivate: false,
-    preactivatePerDay: 20, gameRoute: false, rules: DEFAULT_RULES.map((rule) => ({ ...rule })),
+    preactivatePerDay: 20, gameRoute: false, grandAsk: true, hangReview: true,
+    rules: DEFAULT_RULES.map((rule) => ({ ...rule })),
   });
 }
 

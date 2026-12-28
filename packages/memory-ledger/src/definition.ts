@@ -37,8 +37,8 @@ export const MEMORY_LEDGER: WorldDefinition<MemoryLedgerConfigSection> = {
         en: 'Removes one entry from a block with its continuation lines; two matches are refused. With keep=true the entry is archived whole first — the archive never enters the prefix and never comes back.',
       },
       ml_merge: {
-        zh: '把同一份文件里的几块并成一块，条目一条不丢（核对条目数）。整理 games/* 用：不同局、同一身份并成一块。前缀里的文件不许合并。',
-        en: 'Merges several blocks of one file into one, losing no entry (counts are checked). For tidying `games/*`: the same role across games becomes one block. Files that feed the prefix may not be merged.',
+        zh: '把同一份文件里的几块并成一块，条目一条不丢（核对条目数）。整理 games/* 用：不同局、同一身份并成一块。会改掉块的日期归属时拒绝（前缀里的文件靠日期算覆盖），同一天的几块照常合并。',
+        en: 'Merges several blocks of one file into one, losing no entry (counts are checked). For tidying `games/*`: the same role across games becomes one block. Refused when the merge would change a block\'s date (the prefix counts coverage by date); blocks of the same day merge fine.',
       },
       ml_block: {
         zh: '对整块做四件事：view 看原文（按条编号，不用读整份文件）、write 用新正文重写整块（一行一件的清单块不支持）、delete 整块删掉（不进归档）、rename 只改标题。',
@@ -53,6 +53,15 @@ export const MEMORY_LEDGER: WorldDefinition<MemoryLedgerConfigSection> = {
         description: {
           zh: '记忆树网递来的一段旧记忆：可能是替她想起的旧事，或开局时按身份取出的经验。不是对方刚说的话，不用回这条。',
           en: 'A recalled note or game guidance from Memory Graph: not something the person just said; no reply needed.',
+        },
+        trigger: 'flush',
+      },
+      {
+        // ml_todo 的单次提醒到点推这条；和预激活分开，事件流里能认出来
+        type: `${MEMORY_LEDGER_ID}.todo`,
+        description: {
+          zh: '记忆树网的一条待办提醒到点了：告诉她之前记下的一件事该处理了，附 ml_todo(done) 的写法。不是对方刚说的话，不用在对话里答。',
+          en: 'A one-off reminder from Memory Graph for something she noted earlier, with a ready-to-copy ml_todo(done). Not something the person just said; no chat reply needed.',
         },
         trigger: 'flush',
       },

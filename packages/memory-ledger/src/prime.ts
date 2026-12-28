@@ -32,6 +32,20 @@ export function withinDailyBudget(pushedToday: number, cap: number): boolean {
   return cap <= 0 || pushedToday < cap;
 }
 
+/**
+ * 这一轮她刚写过记忆吗。写盘时刻在他这句话之后（留 3 秒时钟余量）就算。
+ *
+ * `primeOnce()` 每拍现读文件；`ml_add` 刚写进去的条目下一拍就变成强命中，
+ * 再递回去就是「你刚写的，我又念一遍」。写过的轮次和「她自己查过」一样，
+ * 都算已经处理过，预激活让位。
+ *
+ * `wroteAt = 0` 表示从没写过；`askAt` 是他这句话的时刻（毫秒）。
+ */
+export const WRITE_SKEW_MS = 3_000;
+export function wroteThisTurn(wroteAt: number, askAt: number): boolean {
+  return wroteAt > 0 && wroteAt >= askAt - WRITE_SKEW_MS;
+}
+
 /** 每行留多少字。 */
 const LINE_MAX = 60;
 

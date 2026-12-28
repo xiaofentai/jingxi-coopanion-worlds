@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { audit, auditLines } from '../src/audit.ts';
-import { readSettings, rulesText } from '../src/settings.ts';
+import { archiveFileOf, readSettings, rulesText } from '../src/settings.ts';
 import type { MemoryLedgerConfigSection } from '../src/config.ts';
 
 const folder = resolve(process.argv[2] ?? '.');
@@ -16,7 +16,8 @@ const config = JSON.parse(readFileSync(configPath, 'utf8')) as {
   worlds?: Record<string, Partial<MemoryLedgerConfigSection>>;
 };
 const cfg = { ...config.worlds?.['memory-ledger'] } as MemoryLedgerConfigSection;
-const rules = rulesText(readSettings(dirname(configPath), cfg));
+const settings = readSettings(dirname(configPath), cfg);
+const rules = rulesText(settings);
 if (!rules) {
   console.error(`没有可用的索引规则：${configPath}`);
   process.exit(1);
@@ -26,7 +27,8 @@ const now = new Date();
 const two = (n: number) => String(n).padStart(2, '0');
 const today = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
 
-const report = audit(folder, rules, today);
+// 和 `ml_check` 同一口径：把归档里的日期算进覆盖，否则搬进 archive/ 的那几天会被报成缺口
+const report = audit(folder, rules, today, Number(today.slice(0, 4)), archiveFileOf(settings));
 console.log(`目录：${folder}`);
 console.log(`规则：${rules}`);
 console.log('');

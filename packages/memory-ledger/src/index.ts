@@ -17,6 +17,10 @@ export { audit, auditLines, folderOf, readDoc, readRuleDocs } from './audit.ts';
 export { ensureArchiveFile, landingSpot } from './archive.ts';
 export type { AuditReport, FileReport } from './audit.ts';
 export { createLedgerTools, LEDGER_TOOL_DECLS } from './tools.ts';
+export {
+  firedEntry, parseReminderTime, parseTodoEntry, readReminders, reminderStatus,
+  reminderTime, todoEntry, todoId, writeReminders,
+} from './todo.ts';
 export type { LedgerToolOptions } from './tools.ts';
 export {
   appendBullets, appendRawLines, deleteInBlock, editInBlock, ensureDayBlock, ensureMonthBlock, findBlocks, fullDate, handleOf, mergeBlocks, moveBlock, renameInBlock, tidy, weekday,
@@ -25,6 +29,9 @@ export type { MergeResult, MoveResult } from './write.ts';
 export { DEFAULT_MAX_AGE_MS, DEFAULT_MIN_CHARS, DEFAULT_SENDERS, pickRecent, readRecent } from './recent.ts';
 export type { RecentOptions, RecentSay, SayEvent } from './recent.ts';
 export { PRIME_COOLDOWN_MS, PRIME_LIMIT, coolEnough, primeHits, primeKey, primeText } from './prime.ts';
+export {
+  findHangBlock, grandAskText, guessSince, hangFingerprint, hangReviewText, resolveHangSince,
+} from './nudge.ts';
 export {
   LEDGER_RULE_FILES, SETTINGS_KEY,
   clampSettings as clampLedgerSettings, readSettings as readLedgerSettings,

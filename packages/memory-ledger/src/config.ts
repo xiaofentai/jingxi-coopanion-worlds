@@ -74,7 +74,7 @@ export interface MemoryLedgerConfigSection extends WorldSection {
    */
   gameRoute: boolean;
   /**
-   * 旧配置里的规则槽，仅供首次迁移到 `memory-ledger-settings.json` 时读取。
+   * 旧配置里的规则槽，仅供首次迁移到 `config.json` 的 `worlds.memory-ledger.settings` 段时读取。
    * 新配置页不再显示它们；同一个文件不能在两个地方各有一套判据。
    */
   rule1: string;
