@@ -1,5 +1,6 @@
-import type { WorldDefinition } from 'cortico/world.ts';
+import { describeTools, type WorldDefinition } from 'cortico/world.ts';
 import { IDLE_NUDGE_DEFAULTS, IDLE_NUDGE_ID, type IdleNudgeConfigSection } from './config.ts';
+import { TASK_TOOL_DECL } from './tools.ts';
 import { IdleNudgeWorld } from './world.ts';
 
 export const IDLE_NUDGE: WorldDefinition<IdleNudgeConfigSection> = {
@@ -14,8 +15,13 @@ export const IDLE_NUDGE: WorldDefinition<IdleNudgeConfigSection> = {
     dataDir: ctx.dataDir,
   }),
   describe: {
-    // 一个工具都没有：它不该出现在候选里，也不该进工具表
-    tools: [],
+    // 0.4.0 起给一个任务工具：把多步计划外化，一件一件推进（见交接 §十）
+    tools: describeTools([TASK_TOOL_DECL], {
+      task: {
+        zh: '任务列表：主人交代了好几件事、或一件事要分好几步时自己先 begin，别等点名；单步的熟活直接做、别建任务。begin 说清 fromUser：主人安排的给一句 ack（开工前说、收尾说总结，中间不报），自己起的全程不说。之后 next 取件、done 推进、finish 收尾。',
+        en: 'Task list: when several things are asked at once or a job clearly needs several steps, begin on your own without waiting to be told; one-step familiar chores just get done directly. begin sets fromUser: user-assigned jobs get one acknowledgement up front and one summary at the end, no chatter in between; self-started jobs stay silent. Then next / done / finish.',
+      },
+    }),
     events: [
       {
         type: `${IDLE_NUDGE_ID}.beat`,

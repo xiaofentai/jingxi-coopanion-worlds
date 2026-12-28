@@ -22,6 +22,7 @@ import { IDLE_NUDGE_ID, idleNudgeConfigGroup, type IdleNudgeConfigSection } from
 import { decideNote, renderNote } from './note.ts';
 import { decideGreeting, renderGreeting } from './greeting.ts';
 import { checkIncoming } from './validate.ts';
+import { createTaskTools } from './tools.ts';
 import {
   DEFAULT_NOTE_TEXT, DEFAULT_HEARTBEAT_TEXT,
   readSettings, writeSettings, clampSettings,
@@ -97,9 +98,13 @@ export class IdleNudgeWorld implements World {
     return null;
   }
 
-  /** 一个工具都不给：她没有理由知道有这个插件。 */
+  /** 任务工具（0.4.0）：把多步计划外化，一件一件做。开关关掉就不给，工具表少一个候选。 */
   tools(): ToolDef[] {
-    return [];
+    if (!this.settings.taskEnabled) return [];
+    return createTaskTools({
+      taskFile: () => join(this.opts.botDir, 'data', IDLE_NUDGE_ID, 'task.json'),
+      now: () => this.now(),
+    });
   }
 
   async start(host: WorldHost): Promise<void> {
@@ -473,9 +478,17 @@ export class IdleNudgeWorld implements World {
         ],
       },
       {
+        id: 'task',
+        title: '任务工具',
+        description: '给模型一个「任务列表」：把要分步做的事记下来，一件件做。主人安排的任务只在开工前说一句、全部做完说一句总结，中间不报进度；自己起的事全程不说。治「说了话就停、后面的事不做」。关掉就不给这个工具，不影响上面三个推送功能。',
+        fields: [
+          { key: 'taskEnabled', label: '启用任务工具', kind: 'bool', value: s.taskEnabled, hint: '给模型 task 工具：begin 建任务（说清是不是主人安排的）、next 取下一件、done 记完成、finish 收尾。默认开；不需要就关掉，工具表少一个候选。任务表落自己的明文文件，不进前缀。' },
+        ],
+      },
+      {
         id: 'status',
         title: '现状',
-        description: '为什么这一拍没推，都写在这里。三个功能各记各的，互不影响。',
+        description: '为什么这一拍没推，都写在这里。三个推送功能各记各的，互不影响；任务工具另在它自己的卡里。',
         fields: [
           { key: 'stGreeting', label: '问候', kind: 'text', value: this.status().greetingNote, readonly: true, hint: `今天 ${this.greetingToday.filter(Boolean).length} 条` },
           { key: 'stNote', label: '纸条', kind: 'text', value: this.status().noteNote, readonly: true, hint: `今天 ${this.noteToday.reduce((a, b) => a + b, 0)} 张` },
@@ -566,6 +579,11 @@ export class IdleNudgeWorld implements World {
           : (this.host === null ? '载入中' : `今天 ${nextNote} 张`),
         tone: (on && this.settings.noteEnabled ? 'on' : 'off') as 'on' | 'off',
       },
+      {
+        label: '任务',
+        value: !on || !this.settings.taskEnabled ? '关' : '开',
+        tone: (on && this.settings.taskEnabled ? 'on' : 'off') as 'on' | 'off',
+      },
       { label: '缓存', value: gap.replace('距上次调用 ', ''), tone: 'plain' as const },
     ];
     return {
@@ -574,7 +592,7 @@ export class IdleNudgeWorld implements World {
       panels: [{
         id: 'settings',
         title: '设置',
-        description: '早晚安、小纸条（三个时段）、静默心跳（全天）。参数改完下一拍生效，不用重启。',
+        description: '早晚安、小纸条（三个时段）、静默心跳（全天）、任务工具。参数改完下一拍生效，不用重启。',
         getMethods: ['status', 'save'],
       }],
       invoke: (panel: string, method: string, args: unknown[]) => this.panelInvoke(panel, method, args),

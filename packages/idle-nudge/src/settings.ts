@@ -53,6 +53,10 @@ export interface NudgeSettings {
   /** 两条问候：第一条早安、第二条晚安；时刻留空即不启用。 */
   greetings: GreetingSlot[];
   // 问候正文不给用户填：固定一句由头，让模型自己想措辞（见 greeting.ts 的 GREETING_HINT）
+
+  // ---- 任务工具（0.4.0）----
+  /** 关掉就不给模型 task 工具；不影响三个推送判据。默认开（刚加的功能，要真机验证）。 */
+  taskEnabled: boolean;
 }
 
 export const DEFAULT_HEARTBEAT_TEXT = '静默心跳{time}，无需回复。';
@@ -86,6 +90,7 @@ export const DEFAULT_SETTINGS: NudgeSettings = {
   noteGapMinutes: 120,
   noteText: '',
   greetings: DEFAULT_GREETINGS.map((g) => ({ ...g })),
+  taskEnabled: true,
 };
 
 const clampInt = (value: unknown, fallback: number, min: number, max: number): number => {
@@ -149,6 +154,7 @@ export function clampSettings(value: Partial<NudgeSettings> | null | undefined, 
     heartbeatEnabled: clampBool(value?.heartbeatEnabled, fallback.heartbeatEnabled),
     noteEnabled: clampBool(value?.noteEnabled, fallback.noteEnabled),
     greetingEnabled: clampBool(value?.greetingEnabled, fallback.greetingEnabled),
+    taskEnabled: clampBool(value?.taskEnabled, fallback.taskEnabled),
     idleMinutes: clampInt(value?.idleMinutes, fallback.idleMinutes, 1, 1440),
     tickSeconds: clampInt(value?.tickSeconds, fallback.tickSeconds, 5, 300),
     maxPerDay: clampInt(value?.maxPerDay, fallback.maxPerDay, 0, 240),

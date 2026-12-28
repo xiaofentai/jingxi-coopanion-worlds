@@ -33,3 +33,9 @@ export {
   GREETING_HINT, decideGreeting, greetingEnabled, greetingTarget, renderGreeting,
   type GreetingDecision, type GreetingFacts, type GreetingPolicy,
 } from './greeting.ts';
+export {
+  MAX_STEPS, TASK_TTL_MS, allDone, beginTask, clearTask, completeStep, dropStep,
+  isExpired, nextStep, readTask, sortSteps, writeTask,
+  type StepKind, type TaskState,
+} from './tasks.ts';
+export { TASK_TOOL_DECL, createTaskTools } from './tools.ts';
